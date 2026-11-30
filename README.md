@@ -1,0 +1,32 @@
+# Ebb
+
+**Draw your own pump.**
+
+Ebb is a sidechain ducking plugin for FL Studio on Windows, available as CLAP and VST3. It turns your audio down and back up in a repeating shape, the classic "pumping" sound. Unlike tools with fixed preset curves, Ebb lets you draw the shape yourself, the same way you edit an FL Studio automation clip.
+
+The shape restarts in time with the song, on each kick from a sidechain input, or on each incoming MIDI note.
+
+Ebb was inspired by Nicky Romero Kickstart.
+
+## Status
+
+Early development. The plugin loads and passes audio through, but it does not duck anything yet.
+
+## Building
+
+You need Rust (stable, 1.88 or newer) with the MSVC toolchain and the Visual Studio C++ build tools.
+
+```powershell
+cargo xtask bundle ebb --release
+```
+
+This writes `Ebb.clap` and `Ebb.vst3` to `target\bundled\`.
+
+## License
+
+Licensed under either of
+
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option.
