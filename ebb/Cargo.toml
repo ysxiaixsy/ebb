@@ -16,3 +16,6 @@ crate-type = ["cdylib", "lib"]
 # `assert_process_allocs` only does something in debug builds: it panics if
 # `process()` allocates.
 nice-plug = { version = "0.4.2", features = ["assert_process_allocs"] }
+nice-plug-egui = "0.6.0"
+# nice-plug-egui turns off egui's built-in fonts, so we turn them back on here.
+egui = { version = "0.37.0", features = ["default_fonts"] }
