@@ -1,0 +1,18 @@
+[package]
+name = "ebb"
+version = "0.1.0"
+description = "A sidechain ducking plugin where you draw the pump curve"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+# `assert_process_allocs` only does something in debug builds: it panics if
+# `process()` allocates.
+nice-plug = { version = "0.4.2", features = ["assert_process_allocs"] }
