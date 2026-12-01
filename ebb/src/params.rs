@@ -127,7 +127,7 @@ impl Default for EbbParams {
                 },
             )
             .with_unit("%")
-            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_value_to_string(Arc::new(offset_to_string))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
             smooth: FloatParam::new("Smoothing", 0.5, FloatRange::Linear { min: 0.0, max: 5.0 })
@@ -160,6 +160,13 @@ impl Default for EbbParams {
             curve: SharedCurve::new(FACTORY_PRESETS[0].curve()),
         }
     }
+}
+
+/// Shows the offset as a whole percentage. A value just below zero rounds to
+/// -0, and adding 0.0 turns that into 0, so it never reads "-0".
+fn offset_to_string(value: f32) -> String {
+    let percent = (value * 100.0).round() + 0.0;
+    format!("{percent:.0}")
 }
 
 /// The curve, shared between the audio thread and everything that changes it
