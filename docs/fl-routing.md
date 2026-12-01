@@ -57,7 +57,10 @@ Pad  ──► Insert 1 [ Ebb ]   main input = pad, sidechain input = kick
    **1. Input** as it is.
 
 Sidechain to this track adds an extra send. The kick still plays through its
-own track to the master as usual.
+own track to the master as usual. To use a sound only as a trigger, without
+hearing it, either switch off its send to the master or use **Sidechain only
+to this track** instead. Do not mute its track: a muted track sends nothing,
+not even to the sidechain.
 
 ## MIDI
 
@@ -89,5 +92,14 @@ channel:
 - When an Ebb instance is switched off, FL Studio stops calling it, so it
   processes nothing. It carries on where it stopped when switched back on.
 - **Allow smart disable** (plugin options > Processing) is on by default. It
-  lets FL Studio pause a plugin while its main input is silent. This has not
-  been tested yet with the trigger modes.
+  lets FL Studio stop processing a plugin while it is inactive, for example
+  while its main input is silent. FL Studio's manual warns that this can make
+  time-based plugins start late or drift. In host sync Ebb works out its
+  position from the song position on every block, so it cannot drift. It has
+  not been tested yet with the audio and MIDI triggers.
+- To see how much CPU each Ebb instance uses, open **View > Plugin
+  performance monitor**.
+- Ebb's own window does not show its settings yet. To change Mix, Length,
+  Offset or Smoothing, open **Browser > Current project > Effects > Ebb** (or
+  the plugin menu's **Parameters > Browse parameters**), then right-click a
+  parameter and choose **Create automation clip** or **Link to controller**.
