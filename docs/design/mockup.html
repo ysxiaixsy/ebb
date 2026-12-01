@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ebb mockup (M3a)</title>
+<!--
+  Static design mockup of the Ebb plugin window, for review in milestone M3a.
+  Based on the Figma file "Ebb" (frames "Ebb — Host mode" and "Ebb — Audio mode"),
+  with the curve replaced by the real Classic Pump preset.
+  Self-contained: no external assets, no web fonts, no scripts.
+
+  The curve is computed, not drawn by eye: between two points the gain goes
+  y0 + (y1 - y0) * t^(2^(3k)), t = 0..1 along the segment, k = left point's tension.
+  Points (the factory preset Classic Pump in ebb/src/curve.rs):
+    x 0.00  y 0.00  tension 0.30  Curve
+    x 0.60  y 1.00  tension 0.00  Curve
+    x 1.00  y 1.00  tension 0.00  Curve
+-->
+<style>
+  :root {
+    --bg: #0B1622; --panel: #12202E; --grid: #1E3242; --curve: #4FD1C5;
+    --handle: #E6F1F5; --accent: #F6AD55; --text: #9FB3C8; --text-strong: #E6F1F5;
+    --page: #17191c; --page-text: #c9ced4; --page-muted: #8a9199;
+    --sans: system-ui, "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--page); color: var(--page-text); font-family: var(--sans); padding: 40px 48px 64px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 6px; color: #eef1f4; }
+  .lede { margin: 0 0 8px; color: var(--page-muted); font-size: 14px; }
+  .note { margin: 0 0 36px; color: var(--page-muted); font-size: 12px; font-family: var(--mono); }
+  .states { display: flex; flex-wrap: wrap; gap: 48px; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { margin: 0 0 14px; max-width: 640px; }
+  figcaption b { display: block; font-size: 14px; font-weight: 600; color: #eef1f4; margin-bottom: 4px; }
+  figcaption span { font-size: 12px; color: var(--page-muted); }
+
+  /* ---- plugin window, 640 x 400 ---- */
+  .ebb { position: relative; width: 640px; height: 400px; background: var(--bg); border-radius: 10px; overflow: hidden;
+         box-shadow: 0 16px 40px rgba(5, 13, 23, 0.35); font-family: var(--sans); color: var(--text); user-select: none; }
+  .topbar { position: absolute; left: 0; top: 0; width: 640px; height: 40px; background: var(--panel); box-shadow: inset 0 -1px 0 var(--grid); }
+  .brand { position: absolute; left: 14px; top: 7.5px; height: 24px; display: flex; align-items: center; gap: 8px; }
+  .mark { display: block; }
+  .wordmark { font-size: 19px; font-weight: 600; letter-spacing: -0.57px; color: var(--text-strong); line-height: 24px; }
+  .field { height: 26px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px;
+           background: var(--bg); border: 1px solid var(--grid); border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--text-strong); white-space: nowrap; }
+  .field svg { flex: none; display: block; }
+  .preset { position: absolute; left: 182px; top: 6.5px; width: 180px; }
+  .sync { position: absolute; left: 466px; top: 5.5px; width: 164px; height: 28px; display: flex; gap: 2px; padding: 2px;
+          background: var(--bg); border: 1px solid var(--grid); border-radius: 7px; }
+  .seg { height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 5px; font-size: 11px; font-weight: 600; color: var(--text); }
+  .seg.on { background: var(--curve); color: var(--bg); }
+
+  .editor { position: absolute; left: 0; top: 40px; width: 640px; height: 288px; background: var(--bg); overflow: hidden; }
+  .plot { position: absolute; left: 0; top: 0; display: block; }
+  .xlab { transform: translateX(-50%); }
+  .axis { position: absolute; font-family: var(--mono); font-size: 10px; line-height: 13px; color: var(--text); white-space: nowrap; }
+  .hover { position: absolute; padding: 4px 7px; background: var(--panel); border: 1px solid var(--grid); border-radius: 5px;
+           font-family: var(--mono); font-size: 10px; font-weight: 400; line-height: 13px; color: var(--text-strong); white-space: nowrap; }
+  .notice { position: absolute; left: 370px; top: 221px; width: 252px; height: 25px; display: flex; align-items: center; gap: 7px; padding: 0 12px 0 10px;
+            border-radius: 12.5px; background: rgba(246, 173, 85, 0.14); box-shadow: inset 0 0 0 1px rgba(246, 173, 85, 0.6);
+            font-size: 11px; font-weight: 500; color: var(--accent); white-space: nowrap; }
+  .notice-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .menu { position: absolute; width: 170px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+          background: var(--panel); border: 1px solid var(--grid); border-radius: 8px; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4); }
+  .menu .item { height: 27px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-radius: 5px;
+                font-size: 12px; font-weight: 500; color: var(--text); white-space: nowrap; }
+  .menu .item.hot { background: var(--grid); color: var(--text-strong); }
+  .menu .key { font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--text); }
+  .menu .check { font-size: 11px; font-weight: 600; color: var(--curve); }
+  .menu .sep { height: 1px; background: var(--grid); }
+
+  .bottombar { position: absolute; left: 0; top: 328px; width: 640px; height: 72px; background: var(--panel); box-shadow: inset 0 1px 0 var(--grid); }
+  .mix { position: absolute; left: 14px; top: 8.5px; height: 56px; display: flex; align-items: center; gap: 10px; }
+  .knob { position: relative; width: 56px; height: 56px; }
+  .knob svg { display: block; }
+  .knob-value { position: absolute; left: 0; top: 0; width: 56px; height: 56px; display: flex; align-items: center; justify-content: center;
+                font-size: 12px; font-weight: 600; color: var(--text-strong); }
+  .mix-label { font-size: 10px; font-weight: 600; letter-spacing: 1px; color: var(--text); }
+  .divider { position: absolute; left: 119px; top: 18.5px; width: 1px; height: 36px; background: var(--grid); }
+  .ctl { position: absolute; top: 15.5px; display: flex; flex-direction: column; gap: 5px; }
+  .ctl-label { font-size: 9px; font-weight: 600; letter-spacing: 0.9px; line-height: 11px; color: var(--text); }
+  .ctl .field { justify-content: flex-start; }
+  .settings { position: absolute; left: 596px; top: 21.5px; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
+              background: var(--bg); border: 1px solid var(--grid); border-radius: 7px; }
+  .settings svg { display: block; }
+
+  /* ---- close-up ---- */
+  .zoom { position: relative; width: 808px; height: 480px; overflow: hidden; border-radius: 10px; background: var(--bg);
+          box-shadow: 0 16px 40px rgba(5, 13, 23, 0.35); }
+  .zoom .editor { top: 0; transform-origin: 0 0; transform: scale(2) translate(-176px, -4px); }
+</style>
+</head>
+<body>
+  <h1>Ebb &mdash; plugin mockup (M3a)</h1>
+  <p class="lede">Static mockup for review before any GUI code. Windows are drawn 1:1 at 640 &times; 400 px, the plugin&rsquo;s default size; the close-up is 2&times;.</p>
+  <p class="note">Curve: the factory preset Classic Pump, points (x, y, tension) = P0 (0, 0, 0.3) &middot; P1 (0.6, 1, 0) &middot; P2 (1, 1), all Curve mode, drawn with t^(2^(3k)).</p>
+
+  <div class="states">
+    <figure>
+      <figcaption><b>1 &middot; Host mode</b><span>Synced to FL tempo. Playhead at 42% of the cycle. P1 (x 0.60, y 1.00) selected, its value shown on hover.</span></figcaption>
+      <div class="ebb" role="img" aria-label="Ebb in Host mode">
+    <div class="topbar">
+      <div class="brand"><svg class="mark" width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M39 21C40.6569 21 42 22.3431 42 24V36C42 37.6569 40.6569 39 39 39H9C7.34315 39 6 37.6569 6 36V24C6 22.3431 7.34315 21 9 21C9 29.2843 15.7157 36 24 36C32.2843 36 39 29.2843 39 21Z" fill="#4FD1C5"/><circle cx="24" cy="21" r="12" fill="#F6AD55"/></svg><span class="wordmark">ebb</span></div>
+      <div class="field preset"><span>Classic Pump</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#9FB3C8"/></svg></div>
+      <div class="sync"><span class="seg on" style="width:50px">Host</span><span class="seg" style="width:56px">Audio</span><span class="seg" style="width:48px">MIDI</span></div>
+    </div>
+    <div class="editor">
+      <svg class="plot" width="640" height="288" viewBox="0 0 640 288" fill="none" aria-hidden="true">
+      <g class="grid"><rect x="40" y="18" width="1" height="240" fill="#1E3242"/><rect x="77" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="113" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="150" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="186" y="18" width="1" height="240" fill="#1E3242"/><rect x="223" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="259" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="296" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="332" y="18" width="1" height="240" fill="#1E3242"/><rect x="369" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="405" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="442" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="478" y="18" width="1" height="240" fill="#1E3242"/><rect x="515" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="551" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="588" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="624" y="18" width="1" height="240" fill="#1E3242"/><rect x="40" y="18" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="78" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="138" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="198" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="258" width="584" height="1" fill="#1E3242" opacity="0.5"/></g>
+      <path class="water" d="M40 258L43.65 257.95L47.3 257.83L50.95 257.63L54.6 257.36L58.25 257.03L61.9 256.64L65.55 256.19L69.2 255.68L72.85 255.1L76.5 254.47L80.15 253.79L83.8 253.05L87.45 252.25L91.1 251.39L94.75 250.49L98.4 249.53L102.05 248.51L105.7 247.44L109.35 246.32L113 245.15L116.65 243.92L120.3 242.65L123.95 241.32L127.6 239.94L131.25 238.51L134.9 237.03L138.55 235.5L142.2 233.92L145.85 232.29L149.5 230.61L153.15 228.88L156.8 227.11L160.45 225.28L164.1 223.41L167.75 221.48L171.4 219.51L175.05 217.49L178.7 215.43L182.35 213.31L186 211.15L189.65 208.94L193.3 206.68L196.95 204.38L200.6 202.03L204.25 199.63L207.9 197.19L211.55 194.7L215.2 192.16L218.85 189.58L222.5 186.95L226.15 184.28L229.8 181.56L233.45 178.79L237.1 175.98L240.75 173.12L244.4 170.22L248.05 167.27L251.7 164.28L255.35 161.24L259 158.16L262.65 155.03L266.3 151.86L269.95 148.64L273.6 145.38L277.25 142.07L280.9 138.72L284.55 135.33L288.2 131.89L291.85 128.41L295.5 124.88L299.15 121.31L302.8 117.7L306.45 114.04L310.1 110.34L313.75 106.59L317.4 102.8L321.05 98.97L324.7 95.09L328.35 91.18L332 87.21L335.65 83.21L339.3 79.16L342.95 75.07L346.6 70.93L350.25 66.76L353.9 62.54L357.55 58.27L361.2 53.97L364.85 49.62L368.5 45.23L372.15 40.8L375.8 36.32L379.45 31.81L383.1 27.25L386.75 22.64L390.4 18L624 18V258H40Z" fill="#4FD1C5" fill-opacity="0.15"/>
+      <path class="curve" d="M40 258L43.65 257.95L47.3 257.83L50.95 257.63L54.6 257.36L58.25 257.03L61.9 256.64L65.55 256.19L69.2 255.68L72.85 255.1L76.5 254.47L80.15 253.79L83.8 253.05L87.45 252.25L91.1 251.39L94.75 250.49L98.4 249.53L102.05 248.51L105.7 247.44L109.35 246.32L113 245.15L116.65 243.92L120.3 242.65L123.95 241.32L127.6 239.94L131.25 238.51L134.9 237.03L138.55 235.5L142.2 233.92L145.85 232.29L149.5 230.61L153.15 228.88L156.8 227.11L160.45 225.28L164.1 223.41L167.75 221.48L171.4 219.51L175.05 217.49L178.7 215.43L182.35 213.31L186 211.15L189.65 208.94L193.3 206.68L196.95 204.38L200.6 202.03L204.25 199.63L207.9 197.19L211.55 194.7L215.2 192.16L218.85 189.58L222.5 186.95L226.15 184.28L229.8 181.56L233.45 178.79L237.1 175.98L240.75 173.12L244.4 170.22L248.05 167.27L251.7 164.28L255.35 161.24L259 158.16L262.65 155.03L266.3 151.86L269.95 148.64L273.6 145.38L277.25 142.07L280.9 138.72L284.55 135.33L288.2 131.89L291.85 128.41L295.5 124.88L299.15 121.31L302.8 117.7L306.45 114.04L310.1 110.34L313.75 106.59L317.4 102.8L321.05 98.97L324.7 95.09L328.35 91.18L332 87.21L335.65 83.21L339.3 79.16L342.95 75.07L346.6 70.93L350.25 66.76L353.9 62.54L357.55 58.27L361.2 53.97L364.85 49.62L368.5 45.23L372.15 40.8L375.8 36.32L379.45 31.81L383.1 27.25L386.75 22.64L390.4 18L624 18" stroke="#4FD1C5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect class="playhead" x="284.53" y="12" width="1.5" height="246" fill="#F6AD55"/>
+      <circle class="playhead-dot" cx="285.28" cy="134.65" r="3.5" fill="#F6AD55"/>
+      <circle cx="215.2" cy="192.16" r="3.25" fill="#0B1622" stroke="#4FD1C5" stroke-width="1.5"/>
+      <circle cx="507.2" cy="18" r="3.25" fill="#0B1622" stroke="#4FD1C5" stroke-width="1.5"/>
+      <circle cx="40" cy="258" r="5" fill="#E6F1F5" stroke="#0B1622" stroke-width="2"/>
+      <circle cx="390.4" cy="18" r="5" fill="#F6AD55" stroke="#0B1622" stroke-width="2"/>
+      <circle cx="390.4" cy="18" r="9.25" stroke="#F6AD55" stroke-width="1.5" opacity="0.45"/>
+      <circle cx="624" cy="18" r="5" fill="#E6F1F5" stroke="#0B1622" stroke-width="2"/>
+      </svg>
+      <span class="axis" style="left:10px;top:11px">1.0</span><span class="axis" style="left:10px;top:131px">0.5</span><span class="axis" style="left:10px;top:251px">0.0</span>
+      <span class="axis xlab" style="left:40.5px;top:266px">0</span><span class="axis xlab" style="left:186.5px;top:266px">1/4</span><span class="axis xlab" style="left:332.5px;top:266px">1/2</span><span class="axis xlab" style="left:478.5px;top:266px">3/4</span>
+      <div class="hover" style="left:402.4px;top:28px">x 0.60 &middot; y 1.00</div>
+    </div>
+    <div class="bottombar">
+      <div class="mix"><div class="knob" title="Mix 100%">
+        <svg width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+          <path d="M8.20102 47.799C4.28515 43.8831 1.61841 38.894 0.538025 33.4625C-0.542361 28.0311 0.012132 22.4012 2.13139 17.2849C4.25064 12.1685 7.83947 7.79553 12.444 4.71885C17.0486 1.64217 22.4621 -6.60385e-08 28 0C33.5379 6.60385e-08 38.9514 1.64217 43.556 4.71885C48.1606 7.79553 51.7494 12.1685 53.8686 17.2849C55.9879 22.4012 56.5424 28.0311 55.462 33.4625C54.3816 38.894 51.7149 43.8831 47.799 47.799L45.0271 45.0271C48.3948 41.6595 50.6882 37.3688 51.6173 32.6978C52.5465 28.0267 52.0696 23.185 50.247 18.785C48.4245 14.3849 45.3381 10.6242 41.3781 7.97821C37.4182 5.33227 32.7626 3.92 28 3.92C23.2374 3.92 18.5818 5.33227 14.6219 7.97821C10.6619 10.6242 7.57555 14.3849 5.75299 18.785C3.93044 23.185 3.45357 28.0267 4.3827 32.6978C5.31184 37.3688 7.60523 41.6595 10.9729 45.0271L8.20102 47.799Z" fill="#1E3242"/>
+          <path d="M8.20102 47.799C4.28515 43.8831 1.61841 38.894 0.538025 33.4625C-0.542361 28.0311 0.012132 22.4012 2.13139 17.2849C4.25064 12.1685 7.83947 7.79553 12.444 4.71885C17.0486 1.64217 22.4621 -6.60385e-08 28 0C33.5379 6.60385e-08 38.9514 1.64217 43.556 4.71885C48.1606 7.79553 51.7494 12.1685 53.8686 17.2849C55.9879 22.4012 56.5424 28.0311 55.462 33.4625C54.3816 38.894 51.7149 43.8831 47.799 47.799L45.0271 45.0271C48.3948 41.6595 50.6882 37.3688 51.6173 32.6978C52.5465 28.0267 52.0696 23.185 50.247 18.785C48.4245 14.3849 45.3381 10.6242 41.3781 7.97821C37.4182 5.33227 32.7626 3.92 28 3.92C23.2374 3.92 18.5818 5.33227 14.6219 7.97821C10.6619 10.6242 7.57555 14.3849 5.75299 18.785C3.93044 23.185 3.45357 28.0267 4.3827 32.6978C5.31184 37.3688 7.60523 41.6595 10.9729 45.0271L8.20102 47.799Z" fill="#4FD1C5"/>
+          <circle cx="28" cy="28" r="19.5" fill="#12202E" stroke="#1E3242"/>
+        </svg>
+        <span class="knob-value">100%</span>
+      </div><span class="mix-label">MIX</span></div>
+      <div class="divider"></div>
+      <div class="ctl" style="left:138px">
+        <span class="ctl-label">LENGTH</span>
+        <div class="field" style="width:64px"><span>1/4</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#9FB3C8"/></svg></div>
+      </div>
+      <div class="ctl" style="left:220px">
+        <span class="ctl-label">OFFSET</span>
+        <div class="field" style="width:70px"><span>0%</span></div>
+      </div>
+      
+      <div class="settings" title="Settings"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8.14667 1.33333H7.85333C7.49971 1.33333 7.16057 1.47381 6.91052 1.72386C6.66048 1.97391 6.52 2.31304 6.52 2.66667V2.78667C6.51976 3.02048 6.45804 3.25013 6.34103 3.45256C6.22401 3.65499 6.05582 3.82309 5.85333 3.94L5.56667 4.10667C5.36397 4.22369 5.13405 4.2853 4.9 4.2853C4.66595 4.2853 4.43603 4.22369 4.23333 4.10667L4.13333 4.05333C3.82738 3.87684 3.46389 3.82896 3.12267 3.92021C2.78144 4.01145 2.49037 4.23436 2.31333 4.54L2.16667 4.79333C1.99018 5.09929 1.9423 5.46278 2.03354 5.804C2.12478 6.14522 2.34769 6.4363 2.65333 6.61333L2.75333 6.68C2.95485 6.79634 3.12241 6.96339 3.23937 7.16455C3.35632 7.36572 3.4186 7.59398 3.42 7.82667V8.16667C3.42093 8.40161 3.35977 8.63264 3.2427 8.83634C3.12562 9.04004 2.95681 9.20919 2.75333 9.32667L2.65333 9.38667C2.34769 9.5637 2.12478 9.85478 2.03354 10.196C1.9423 10.5372 1.99018 10.9007 2.16667 11.2067L2.31333 11.46C2.49037 11.7656 2.78144 11.9886 3.12267 12.0798C3.46389 12.171 3.82738 12.1232 4.13333 11.9467L4.23333 11.8933C4.43603 11.7763 4.66595 11.7147 4.9 11.7147C5.13405 11.7147 5.36397 11.7763 5.56667 11.8933L5.85333 12.06C6.05582 12.1769 6.22401 12.345 6.34103 12.5474C6.45804 12.7499 6.51976 12.9795 6.52 13.2133V13.3333C6.52 13.687 6.66048 14.0261 6.91052 14.2761C7.16057 14.5262 7.49971 14.6667 7.85333 14.6667H8.14667C8.50029 14.6667 8.83943 14.5262 9.08948 14.2761C9.33952 14.0261 9.48 13.687 9.48 13.3333V13.2133C9.48024 12.9795 9.54196 12.7499 9.65897 12.5474C9.77599 12.345 9.94418 12.1769 10.1467 12.06L10.4333 11.8933C10.636 11.7763 10.866 11.7147 11.1 11.7147C11.334 11.7147 11.564 11.7763 11.7667 11.8933L11.8667 11.9467C12.1726 12.1232 12.5361 12.171 12.8773 12.0798C13.2186 11.9886 13.5096 11.7656 13.6867 11.46L13.8333 11.2C14.0098 10.894 14.0577 10.5306 13.9665 10.1893C13.8752 9.84811 13.6523 9.55703 13.3467 9.38L13.2467 9.32667C13.0432 9.20919 12.8744 9.04004 12.7573 8.83634C12.6402 8.63264 12.5791 8.40161 12.58 8.16667V7.83333C12.5791 7.59839 12.6402 7.36736 12.7573 7.16366C12.8744 6.95996 13.0432 6.79081 13.2467 6.67333L13.3467 6.61333C13.6523 6.4363 13.8752 6.14522 13.9665 5.804C14.0577 5.46278 14.0098 5.09929 13.8333 4.79333L13.6867 4.54C13.5096 4.23436 13.2186 4.01145 12.8773 3.92021C12.5361 3.82896 12.1726 3.87684 11.8667 4.05333L11.7667 4.10667C11.564 4.22369 11.334 4.2853 11.1 4.2853C10.866 4.2853 10.636 4.22369 10.4333 4.10667L10.1467 3.94C9.94418 3.82309 9.77599 3.65499 9.65897 3.45256C9.54196 3.25013 9.48024 3.02048 9.48 2.78667V2.66667C9.48 2.31304 9.33952 1.97391 9.08948 1.72386C8.83943 1.47381 8.50029 1.33333 8.14667 1.33333Z" stroke-width="1.33333" stroke-linecap="round" stroke-linejoin="round" stroke="#9FB3C8"/><path d="M10 8C10 9.10457 9.10457 10 8 10C6.89543 10 6 9.10457 6 8C6 6.89543 6.89543 6 8 6C9.10457 6 10 6.89543 10 8Z" stroke-width="1.33333" stroke="#9FB3C8"/></svg></div>
+    </div>
+  </div>
+    </figure>
+
+    <figure>
+      <figcaption><b>2 &middot; Audio mode</b><span>Triggered by the sidechain. Thresh appears in the bottom bar. No signal yet, so the notice shows. P1 right-clicked: it is the only point that can be deleted, since the first and last points cannot.</span></figcaption>
+      <div class="ebb" role="img" aria-label="Ebb in Audio mode">
+    <div class="topbar">
+      <div class="brand"><svg class="mark" width="24" height="24" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M39 21C40.6569 21 42 22.3431 42 24V36C42 37.6569 40.6569 39 39 39H9C7.34315 39 6 37.6569 6 36V24C6 22.3431 7.34315 21 9 21C9 29.2843 15.7157 36 24 36C32.2843 36 39 29.2843 39 21Z" fill="#4FD1C5"/><circle cx="24" cy="21" r="12" fill="#F6AD55"/></svg><span class="wordmark">ebb</span></div>
+      <div class="field preset"><span>Classic Pump</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#9FB3C8"/></svg></div>
+      <div class="sync"><span class="seg" style="width:50px">Host</span><span class="seg on" style="width:56px">Audio</span><span class="seg" style="width:48px">MIDI</span></div>
+    </div>
+    <div class="editor">
+      <svg class="plot" width="640" height="288" viewBox="0 0 640 288" fill="none" aria-hidden="true">
+      <g class="grid"><rect x="40" y="18" width="1" height="240" fill="#1E3242"/><rect x="77" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="113" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="150" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="186" y="18" width="1" height="240" fill="#1E3242"/><rect x="223" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="259" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="296" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="332" y="18" width="1" height="240" fill="#1E3242"/><rect x="369" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="405" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="442" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="478" y="18" width="1" height="240" fill="#1E3242"/><rect x="515" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="551" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="588" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="624" y="18" width="1" height="240" fill="#1E3242"/><rect x="40" y="18" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="78" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="138" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="198" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="258" width="584" height="1" fill="#1E3242" opacity="0.5"/></g>
+      <path class="water" d="M40 258L43.65 257.95L47.3 257.83L50.95 257.63L54.6 257.36L58.25 257.03L61.9 256.64L65.55 256.19L69.2 255.68L72.85 255.1L76.5 254.47L80.15 253.79L83.8 253.05L87.45 252.25L91.1 251.39L94.75 250.49L98.4 249.53L102.05 248.51L105.7 247.44L109.35 246.32L113 245.15L116.65 243.92L120.3 242.65L123.95 241.32L127.6 239.94L131.25 238.51L134.9 237.03L138.55 235.5L142.2 233.92L145.85 232.29L149.5 230.61L153.15 228.88L156.8 227.11L160.45 225.28L164.1 223.41L167.75 221.48L171.4 219.51L175.05 217.49L178.7 215.43L182.35 213.31L186 211.15L189.65 208.94L193.3 206.68L196.95 204.38L200.6 202.03L204.25 199.63L207.9 197.19L211.55 194.7L215.2 192.16L218.85 189.58L222.5 186.95L226.15 184.28L229.8 181.56L233.45 178.79L237.1 175.98L240.75 173.12L244.4 170.22L248.05 167.27L251.7 164.28L255.35 161.24L259 158.16L262.65 155.03L266.3 151.86L269.95 148.64L273.6 145.38L277.25 142.07L280.9 138.72L284.55 135.33L288.2 131.89L291.85 128.41L295.5 124.88L299.15 121.31L302.8 117.7L306.45 114.04L310.1 110.34L313.75 106.59L317.4 102.8L321.05 98.97L324.7 95.09L328.35 91.18L332 87.21L335.65 83.21L339.3 79.16L342.95 75.07L346.6 70.93L350.25 66.76L353.9 62.54L357.55 58.27L361.2 53.97L364.85 49.62L368.5 45.23L372.15 40.8L375.8 36.32L379.45 31.81L383.1 27.25L386.75 22.64L390.4 18L624 18V258H40Z" fill="#4FD1C5" fill-opacity="0.15"/>
+      <path class="curve" d="M40 258L43.65 257.95L47.3 257.83L50.95 257.63L54.6 257.36L58.25 257.03L61.9 256.64L65.55 256.19L69.2 255.68L72.85 255.1L76.5 254.47L80.15 253.79L83.8 253.05L87.45 252.25L91.1 251.39L94.75 250.49L98.4 249.53L102.05 248.51L105.7 247.44L109.35 246.32L113 245.15L116.65 243.92L120.3 242.65L123.95 241.32L127.6 239.94L131.25 238.51L134.9 237.03L138.55 235.5L142.2 233.92L145.85 232.29L149.5 230.61L153.15 228.88L156.8 227.11L160.45 225.28L164.1 223.41L167.75 221.48L171.4 219.51L175.05 217.49L178.7 215.43L182.35 213.31L186 211.15L189.65 208.94L193.3 206.68L196.95 204.38L200.6 202.03L204.25 199.63L207.9 197.19L211.55 194.7L215.2 192.16L218.85 189.58L222.5 186.95L226.15 184.28L229.8 181.56L233.45 178.79L237.1 175.98L240.75 173.12L244.4 170.22L248.05 167.27L251.7 164.28L255.35 161.24L259 158.16L262.65 155.03L266.3 151.86L269.95 148.64L273.6 145.38L277.25 142.07L280.9 138.72L284.55 135.33L288.2 131.89L291.85 128.41L295.5 124.88L299.15 121.31L302.8 117.7L306.45 114.04L310.1 110.34L313.75 106.59L317.4 102.8L321.05 98.97L324.7 95.09L328.35 91.18L332 87.21L335.65 83.21L339.3 79.16L342.95 75.07L346.6 70.93L350.25 66.76L353.9 62.54L357.55 58.27L361.2 53.97L364.85 49.62L368.5 45.23L372.15 40.8L375.8 36.32L379.45 31.81L383.1 27.25L386.75 22.64L390.4 18L624 18" stroke="#4FD1C5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="215.2" cy="192.16" r="3.25" fill="#0B1622" stroke="#4FD1C5" stroke-width="1.5"/>
+      <circle cx="507.2" cy="18" r="3.25" fill="#0B1622" stroke="#4FD1C5" stroke-width="1.5"/>
+      <circle cx="40" cy="258" r="5" fill="#E6F1F5" stroke="#0B1622" stroke-width="2"/>
+      <circle cx="390.4" cy="18" r="5" fill="#F6AD55" stroke="#0B1622" stroke-width="2"/>
+      <circle cx="390.4" cy="18" r="9.25" stroke="#F6AD55" stroke-width="1.5" opacity="0.45"/>
+      <circle cx="624" cy="18" r="5" fill="#E6F1F5" stroke="#0B1622" stroke-width="2"/>
+      </svg>
+      <span class="axis" style="left:10px;top:11px">1.0</span><span class="axis" style="left:10px;top:131px">0.5</span><span class="axis" style="left:10px;top:251px">0.0</span>
+      <span class="axis xlab" style="left:40.5px;top:266px">0</span><span class="axis xlab" style="left:186.5px;top:266px">1/4</span><span class="axis xlab" style="left:332.5px;top:266px">1/2</span><span class="axis xlab" style="left:478.5px;top:266px">3/4</span>
+      <div class="notice"><span class="notice-dot"></span>No sidechain signal &mdash; route a kick to Ebb</div>
+      <div class="menu" style="left:400.4px;top:28px" role="menu">
+          <div class="item hot" role="menuitem"><span>Delete point</span><span class="key">Del</span></div>
+          <div class="sep"></div>
+          <div class="item" role="menuitemradio" aria-checked="true"><span>Mode: Curve</span><span class="check">&#10003;</span></div>
+          <div class="item" role="menuitemradio" aria-checked="false"><span>Mode: Hold</span></div>
+        </div>
+    </div>
+    <div class="bottombar">
+      <div class="mix"><div class="knob" title="Mix 80%">
+        <svg width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+          <path d="M8.20102 47.799C4.28515 43.8831 1.61841 38.894 0.538025 33.4625C-0.542361 28.0311 0.012132 22.4012 2.13139 17.2849C4.25064 12.1685 7.83947 7.79553 12.444 4.71885C17.0486 1.64217 22.4621 -6.60385e-08 28 0C33.5379 6.60385e-08 38.9514 1.64217 43.556 4.71885C48.1606 7.79553 51.7494 12.1685 53.8686 17.2849C55.9879 22.4012 56.5424 28.0311 55.462 33.4625C54.3816 38.894 51.7149 43.8831 47.799 47.799L45.0271 45.0271C48.3948 41.6595 50.6882 37.3688 51.6173 32.6978C52.5465 28.0267 52.0696 23.185 50.247 18.785C48.4245 14.3849 45.3381 10.6242 41.3781 7.97821C37.4182 5.33227 32.7626 3.92 28 3.92C23.2374 3.92 18.5818 5.33227 14.6219 7.97821C10.6619 10.6242 7.57555 14.3849 5.75299 18.785C3.93044 23.185 3.45357 28.0267 4.3827 32.6978C5.31184 37.3688 7.60523 41.6595 10.9729 45.0271L8.20102 47.799Z" fill="#1E3242"/>
+          <path d="M8.20101 47.799C5.07653 44.6745 2.73587 40.8549 1.37042 36.6525C0.00497006 32.4501 -0.346506 27.9841 0.34473 23.6198C1.03597 19.2555 2.75029 15.1168 5.34753 11.542C7.94477 7.96722 11.3512 5.05786 15.2883 3.05182C19.2254 1.04577 23.5813 -3.16067e-07 28 0C32.4187 3.16067e-07 36.7747 1.04577 40.7117 3.05182C44.6488 5.05786 48.0552 7.96722 50.6525 11.542C53.2497 15.1168 54.964 19.2555 55.6553 23.6198L51.7835 24.2331C51.1891 20.4798 49.7148 16.9205 47.4811 13.8461C45.2475 10.7718 42.318 8.26976 38.9321 6.54456C35.5462 4.81937 31.8001 3.92 28 3.92C24.1999 3.92 20.4538 4.81937 17.0679 6.54456C13.682 8.26976 10.7525 10.7718 8.51887 13.8461C6.28525 16.9205 4.81093 20.4798 4.21647 24.2331C3.62201 27.9863 3.92427 31.827 5.09856 35.4411C6.27285 39.0552 8.28581 42.3401 10.9729 45.0271L8.20101 47.799Z" fill="#4FD1C5"/>
+          <circle cx="28" cy="28" r="19.5" fill="#12202E" stroke="#1E3242"/>
+        </svg>
+        <span class="knob-value">80%</span>
+      </div><span class="mix-label">MIX</span></div>
+      <div class="divider"></div>
+      <div class="ctl" style="left:138px">
+        <span class="ctl-label">LENGTH</span>
+        <div class="field" style="width:64px"><span>1/4</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75L5 6.25L7.5 3.75" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#9FB3C8"/></svg></div>
+      </div>
+      <div class="ctl" style="left:220px">
+        <span class="ctl-label">OFFSET</span>
+        <div class="field" style="width:70px"><span>0%</span></div>
+      </div>
+      <div class="ctl" style="left:308px">
+        <span class="ctl-label">THRESH</span>
+        <div class="field" style="width:70px"><span>&minus;18 dB</span></div>
+      </div>
+      <div class="settings" title="Settings"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8.14667 1.33333H7.85333C7.49971 1.33333 7.16057 1.47381 6.91052 1.72386C6.66048 1.97391 6.52 2.31304 6.52 2.66667V2.78667C6.51976 3.02048 6.45804 3.25013 6.34103 3.45256C6.22401 3.65499 6.05582 3.82309 5.85333 3.94L5.56667 4.10667C5.36397 4.22369 5.13405 4.2853 4.9 4.2853C4.66595 4.2853 4.43603 4.22369 4.23333 4.10667L4.13333 4.05333C3.82738 3.87684 3.46389 3.82896 3.12267 3.92021C2.78144 4.01145 2.49037 4.23436 2.31333 4.54L2.16667 4.79333C1.99018 5.09929 1.9423 5.46278 2.03354 5.804C2.12478 6.14522 2.34769 6.4363 2.65333 6.61333L2.75333 6.68C2.95485 6.79634 3.12241 6.96339 3.23937 7.16455C3.35632 7.36572 3.4186 7.59398 3.42 7.82667V8.16667C3.42093 8.40161 3.35977 8.63264 3.2427 8.83634C3.12562 9.04004 2.95681 9.20919 2.75333 9.32667L2.65333 9.38667C2.34769 9.5637 2.12478 9.85478 2.03354 10.196C1.9423 10.5372 1.99018 10.9007 2.16667 11.2067L2.31333 11.46C2.49037 11.7656 2.78144 11.9886 3.12267 12.0798C3.46389 12.171 3.82738 12.1232 4.13333 11.9467L4.23333 11.8933C4.43603 11.7763 4.66595 11.7147 4.9 11.7147C5.13405 11.7147 5.36397 11.7763 5.56667 11.8933L5.85333 12.06C6.05582 12.1769 6.22401 12.345 6.34103 12.5474C6.45804 12.7499 6.51976 12.9795 6.52 13.2133V13.3333C6.52 13.687 6.66048 14.0261 6.91052 14.2761C7.16057 14.5262 7.49971 14.6667 7.85333 14.6667H8.14667C8.50029 14.6667 8.83943 14.5262 9.08948 14.2761C9.33952 14.0261 9.48 13.687 9.48 13.3333V13.2133C9.48024 12.9795 9.54196 12.7499 9.65897 12.5474C9.77599 12.345 9.94418 12.1769 10.1467 12.06L10.4333 11.8933C10.636 11.7763 10.866 11.7147 11.1 11.7147C11.334 11.7147 11.564 11.7763 11.7667 11.8933L11.8667 11.9467C12.1726 12.1232 12.5361 12.171 12.8773 12.0798C13.2186 11.9886 13.5096 11.7656 13.6867 11.46L13.8333 11.2C14.0098 10.894 14.0577 10.5306 13.9665 10.1893C13.8752 9.84811 13.6523 9.55703 13.3467 9.38L13.2467 9.32667C13.0432 9.20919 12.8744 9.04004 12.7573 8.83634C12.6402 8.63264 12.5791 8.40161 12.58 8.16667V7.83333C12.5791 7.59839 12.6402 7.36736 12.7573 7.16366C12.8744 6.95996 13.0432 6.79081 13.2467 6.67333L13.3467 6.61333C13.6523 6.4363 13.8752 6.14522 13.9665 5.804C14.0577 5.46278 14.0098 5.09929 13.8333 4.79333L13.6867 4.54C13.5096 4.23436 13.2186 4.01145 12.8773 3.92021C12.5361 3.82896 12.1726 3.87684 11.8667 4.05333L11.7667 4.10667C11.564 4.22369 11.334 4.2853 11.1 4.2853C10.866 4.2853 10.636 4.22369 10.4333 4.10667L10.1467 3.94C9.94418 3.82309 9.77599 3.65499 9.65897 3.45256C9.54196 3.25013 9.48024 3.02048 9.48 2.78667V2.66667C9.48 2.31304 9.33952 1.97391 9.08948 1.72386C8.83943 1.47381 8.50029 1.33333 8.14667 1.33333Z" stroke-width="1.33333" stroke-linecap="round" stroke-linejoin="round" stroke="#9FB3C8"/><path d="M10 8C10 9.10457 9.10457 10 8 10C6.89543 10 6 9.10457 6 8C6 6.89543 6.89543 6 8 6C9.10457 6 10 6.89543 10 8Z" stroke-width="1.33333" stroke="#9FB3C8"/></svg></div>
+    </div>
+  </div>
+    </figure>
+
+    <figure>
+      <figcaption><b>3 &middot; Curve editor close-up (2&times;)</b><span>The P0&rarr;P1 segment. P1 selected in the accent colour, with its right-click menu open. The P0&rarr;P1 tension handle is hovered: it grows from 8 to 12 px and shows its value (tension 0.30). Both are shown at once for review.</span></figcaption>
+      <div class="zoom" role="img" aria-label="Curve editor close-up at 2x">
+        <div class="editor">
+      <svg class="plot" width="640" height="288" viewBox="0 0 640 288" fill="none" aria-hidden="true">
+      <g class="grid"><rect x="40" y="18" width="1" height="240" fill="#1E3242"/><rect x="77" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="113" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="150" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="186" y="18" width="1" height="240" fill="#1E3242"/><rect x="223" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="259" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="296" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="332" y="18" width="1" height="240" fill="#1E3242"/><rect x="369" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="405" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="442" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="478" y="18" width="1" height="240" fill="#1E3242"/><rect x="515" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="551" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="588" y="18" width="1" height="240" fill="#1E3242" opacity="0.45"/><rect x="624" y="18" width="1" height="240" fill="#1E3242"/><rect x="40" y="18" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="78" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="138" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="198" width="584" height="1" fill="#1E3242" opacity="0.5"/><rect x="40" y="258" width="584" height="1" fill="#1E3242" opacity="0.5"/></g>
+      <path class="water" d="M40 258L43.65 257.95L47.3 257.83L50.95 257.63L54.6 257.36L58.25 257.03L61.9 256.64L65.55 256.19L69.2 255.68L72.85 255.1L76.5 254.47L80.15 253.79L83.8 253.05L87.45 252.25L91.1 251.39L94.75 250.49L98.4 249.53L102.05 248.51L105.7 247.44L109.35 246.32L113 245.15L116.65 243.92L120.3 242.65L123.95 241.32L127.6 239.94L131.25 238.51L134.9 237.03L138.55 235.5L142.2 233.92L145.85 232.29L149.5 230.61L153.15 228.88L156.8 227.11L160.45 225.28L164.1 223.41L167.75 221.48L171.4 219.51L175.05 217.49L178.7 215.43L182.35 213.31L186 211.15L189.65 208.94L193.3 206.68L196.95 204.38L200.6 202.03L204.25 199.63L207.9 197.19L211.55 194.7L215.2 192.16L218.85 189.58L222.5 186.95L226.15 184.28L229.8 181.56L233.45 178.79L237.1 175.98L240.75 173.12L244.4 170.22L248.05 167.27L251.7 164.28L255.35 161.24L259 158.16L262.65 155.03L266.3 151.86L269.95 148.64L273.6 145.38L277.25 142.07L280.9 138.72L284.55 135.33L288.2 131.89L291.85 128.41L295.5 124.88L299.15 121.31L302.8 117.7L306.45 114.04L310.1 110.34L313.75 106.59L317.4 102.8L321.05 98.97L324.7 95.09L328.35 91.18L332 87.21L335.65 83.21L339.3 79.16L342.95 75.07L346.6 70.93L350.25 66.76L353.9 62.54L357.55 58.27L361.2 53.97L364.85 49.62L368.5 45.23L372.15 40.8L375.8 36.32L379.45 31.81L383.1 27.25L386.75 22.64L390.4 18L624 18V258H40Z" fill="#4FD1C5" fill-opacity="0.15"/>
+      <path class="curve" d="M40 258L43.65 257.95L47.3 257.83L50.95 257.63L54.6 257.36L58.25 257.03L61.9 256.64L65.55 256.19L69.2 255.68L72.85 255.1L76.5 254.47L80.15 253.79L83.8 253.05L87.45 252.25L91.1 251.39L94.75 250.49L98.4 249.53L102.05 248.51L105.7 247.44L109.35 246.32L113 245.15L116.65 243.92L120.3 242.65L123.95 241.32L127.6 239.94L131.25 238.51L134.9 237.03L138.55 235.5L142.2 233.92L145.85 232.29L149.5 230.61L153.15 228.88L156.8 227.11L160.45 225.28L164.1 223.41L167.75 221.48L171.4 219.51L175.05 217.49L178.7 215.43L182.35 213.31L186 211.15L189.65 208.94L193.3 206.68L196.95 204.38L200.6 202.03L204.25 199.63L207.9 197.19L211.55 194.7L215.2 192.16L218.85 189.58L222.5 186.95L226.15 184.28L229.8 181.56L233.45 178.79L237.1 175.98L240.75 173.12L244.4 170.22L248.05 167.27L251.7 164.28L255.35 161.24L259 158.16L262.65 155.03L266.3 151.86L269.95 148.64L273.6 145.38L277.25 142.07L280.9 138.72L284.55 135.33L288.2 131.89L291.85 128.41L295.5 124.88L299.15 121.31L302.8 117.7L306.45 114.04L310.1 110.34L313.75 106.59L317.4 102.8L321.05 98.97L324.7 95.09L328.35 91.18L332 87.21L335.65 83.21L339.3 79.16L342.95 75.07L346.6 70.93L350.25 66.76L353.9 62.54L357.55 58.27L361.2 53.97L364.85 49.62L368.5 45.23L372.15 40.8L375.8 36.32L379.45 31.81L383.1 27.25L386.75 22.64L390.4 18L624 18" stroke="#4FD1C5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="215.2" cy="192.16" r="9" stroke="#4FD1C5" stroke-width="1.5" opacity="0.35"/>
+      <circle cx="215.2" cy="192.16" r="5.25" fill="#0B1622" stroke="#4FD1C5" stroke-width="1.5"/>
+      <circle cx="507.2" cy="18" r="3.25" fill="#0B1622" stroke="#4FD1C5" stroke-width="1.5"/>
+      <circle cx="40" cy="258" r="5" fill="#E6F1F5" stroke="#0B1622" stroke-width="2"/>
+      <circle cx="390.4" cy="18" r="5" fill="#F6AD55" stroke="#0B1622" stroke-width="2"/>
+      <circle cx="390.4" cy="18" r="9.25" stroke="#F6AD55" stroke-width="1.5" opacity="0.45"/>
+      <circle cx="624" cy="18" r="5" fill="#E6F1F5" stroke="#0B1622" stroke-width="2"/>
+      </svg>
+      <span class="axis" style="left:10px;top:11px">1.0</span><span class="axis" style="left:10px;top:131px">0.5</span><span class="axis" style="left:10px;top:251px">0.0</span>
+      <span class="axis xlab" style="left:40.5px;top:266px">0</span><span class="axis xlab" style="left:186.5px;top:266px">1/4</span><span class="axis xlab" style="left:332.5px;top:266px">1/2</span><span class="axis xlab" style="left:478.5px;top:266px">3/4</span>
+      <div class="hover" style="left:227.2px;top:202.16px">tension 0.30</div>
+      <div class="menu" style="left:400.4px;top:28px" role="menu">
+          <div class="item hot" role="menuitem"><span>Delete point</span><span class="key">Del</span></div>
+          <div class="sep"></div>
+          <div class="item" role="menuitemradio" aria-checked="true"><span>Mode: Curve</span><span class="check">&#10003;</span></div>
+          <div class="item" role="menuitemradio" aria-checked="false"><span>Mode: Hold</span></div>
+        </div>
+    </div>
+      </div>
+    </figure>
+  </div>
+</body>
+</html>
