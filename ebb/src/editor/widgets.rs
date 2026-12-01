@@ -687,3 +687,132 @@ fn cubic_point(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
         + p3.to_vec2() * weights[3];
     v.to_pos2()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn dragging_up_200_px_covers_the_whole_range() {
+        assert!(close(drag_value(0.0, -200.0, false), 1.0));
+        assert!(close(drag_value(1.0, 200.0, false), 0.0));
+        assert!(close(drag_value(0.5, -20.0, false), 0.6));
+        assert!(close(drag_value(0.5, 20.0, false), 0.4));
+    }
+
+    #[test]
+    fn shift_drag_moves_at_a_tenth_of_the_speed() {
+        assert!(close(drag_value(0.5, -20.0, true), 0.51));
+        assert!(close(drag_value(0.5, -200.0, true), 0.6));
+    }
+
+    #[test]
+    fn dragging_stops_at_the_ends_of_the_range() {
+        assert_eq!(drag_value(0.9, -1000.0, false), 1.0);
+        assert_eq!(drag_value(0.1, 1000.0, false), 0.0);
+    }
+
+    #[test]
+    fn the_knob_sweeps_from_seven_thirty_to_four_thirty() {
+        assert!(close(knob_angle(0.0), -0.75 * PI));
+        assert!(close(knob_angle(0.5), 0.0));
+        assert!(close(knob_angle(1.0), 0.75 * PI));
+        // The mockup's 80 % arc ends at about 81° past 12 o'clock.
+        assert!(close(knob_angle(0.8), 81.0_f32.to_radians()));
+    }
+
+    #[test]
+    fn arcs_start_and_end_at_their_angles() {
+        let center = pos2(28.0, 28.0);
+        let points = arc_points(center, 10.0, knob_angle(0.0), knob_angle(1.0));
+        let first = points[0];
+        let last = points[points.len() - 1];
+        // 7:30 is down and left, 4:30 down and right.
+        assert!(close(first.x, 28.0 - 10.0 * 0.5_f32.sqrt()));
+        assert!(close(first.y, 28.0 + 10.0 * 0.5_f32.sqrt()));
+        assert!(close(last.x, 28.0 + 10.0 * 0.5_f32.sqrt()));
+        assert!(close(last.y, first.y));
+        for point in points {
+            assert!(close((point - center).length(), 10.0));
+        }
+    }
+
+    #[test]
+    fn the_sync_switch_uses_the_mockup_widths() {
+        assert_eq!(segment_widths(3, 158.0), vec![50.0, 56.0, 48.0]);
+        // They fill the switch: 164 px minus border and padding on each side.
+        let total: f32 = SEGMENT_WIDTHS.iter().sum::<f32>() + 2.0 * SEGMENT_GAP;
+        assert!(close(total, 164.0 - 2.0 * SWITCH_INSET));
+    }
+
+    #[test]
+    fn other_switches_share_the_width_equally() {
+        assert_eq!(segment_widths(2, 102.0), vec![50.0, 50.0]);
+        assert!(segment_widths(0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn a_click_picks_the_segment_under_it() {
+        let widths = [50.0, 56.0, 48.0];
+        assert_eq!(segment_at(0.0, &widths, 2.0), Some(0));
+        assert_eq!(segment_at(49.0, &widths, 2.0), Some(0));
+        // The 2 px gap after Host is split between Host and Audio.
+        assert_eq!(segment_at(50.5, &widths, 2.0), Some(0));
+        assert_eq!(segment_at(51.5, &widths, 2.0), Some(1));
+        assert_eq!(segment_at(100.0, &widths, 2.0), Some(1));
+        assert_eq!(segment_at(130.0, &widths, 2.0), Some(2));
+        // Past either end: the end segment.
+        assert_eq!(segment_at(-3.0, &widths, 2.0), Some(0));
+        assert_eq!(segment_at(170.0, &widths, 2.0), Some(2));
+        assert_eq!(segment_at(10.0, &[], 2.0), None);
+    }
+
+    #[test]
+    fn popup_rows_are_as_wide_as_the_field_or_their_label() {
+        // A 64 px field leaves 54 px inside the menu's border and padding.
+        assert_eq!(menu_item_width(64.0, 10.0), 54.0);
+        assert_eq!(menu_item_width(64.0, 40.0), 40.0 + MENU_CHECK_SIZE + 30.0);
+    }
+
+    #[test]
+    fn the_logo_cup_stays_inside_its_rectangle() {
+        let rect = Rect::from_min_max(pos2(3.0, 10.5), pos2(21.0, 19.5));
+        let points = rounded_rect_points(rect, 1.5);
+        for point in &points {
+            assert!(rect.expand(1e-4).contains(*point));
+        }
+        // Each corner's arc touches both of its edges.
+        assert!(points.iter().any(|p| close(p.x, 21.0) && close(p.y, 12.0)));
+        assert!(points.iter().any(|p| close(p.x, 19.5) && close(p.y, 10.5)));
+    }
+
+    #[test]
+    fn the_gear_outline_is_closed_and_fits_its_box() {
+        let origin = pos2(100.0, 50.0);
+        let points = gear_outline(origin);
+        let first = points[0];
+        let last = points[points.len() - 1];
+        assert!(close(first.x, last.x) && close(first.y, last.y));
+        assert!(close(first.x, 100.0 + GEAR_START.0));
+        let bounds = Rect::from_min_size(origin, Vec2::splat(GEAR_SIZE));
+        assert!(points.iter().all(|p| bounds.contains(*p)));
+    }
+
+    #[test]
+    fn bezier_points_run_from_start_to_end() {
+        let (p0, p1, p2, p3) = (
+            pos2(0.0, 0.0),
+            pos2(0.0, 1.0),
+            pos2(1.0, 1.0),
+            pos2(1.0, 0.0),
+        );
+        assert_eq!(cubic_point(p0, p1, p2, p3, 0.0), p0);
+        assert_eq!(cubic_point(p0, p1, p2, p3, 1.0), p3);
+        let mid = cubic_point(p0, p1, p2, p3, 0.5);
+        assert!(close(mid.x, 0.5) && close(mid.y, 0.75));
+    }
+}

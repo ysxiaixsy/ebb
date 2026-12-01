@@ -256,3 +256,123 @@ fn tension_handles(points: &[Point], plot: Rect) -> impl Iterator<Item = Pos2> +
             to_screen(plot, mid, eval_points(points, mid))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::FACTORY_PRESETS;
+
+    /// The editor at the window's origin, so screen positions are editor
+    /// coordinates, as in the mockup.
+    fn editor() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(640.0, 288.0))
+    }
+
+    fn assert_near(actual: Pos2, expected: Pos2) {
+        assert!(
+            (actual - expected).length() < 0.01,
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    #[test]
+    fn plot_rect_matches_the_mockup_and_follows_the_editor() {
+        assert_eq!(
+            plot_rect(editor()),
+            Rect::from_min_max(pos2(40.0, 18.0), pos2(624.0, 258.0))
+        );
+        // The editor sits below the 40 px top bar in the window.
+        let moved = Rect::from_min_size(pos2(0.0, 40.0), vec2(640.0, 288.0));
+        assert_eq!(
+            plot_rect(moved),
+            Rect::from_min_max(pos2(40.0, 58.0), pos2(624.0, 298.0))
+        );
+    }
+
+    #[test]
+    fn corners_map_to_the_plot_corners() {
+        let plot = plot_rect(editor());
+        assert_near(to_screen(plot, 0.0, 0.0), pos2(40.0, 258.0));
+        assert_near(to_screen(plot, 0.0, 1.0), pos2(40.0, 18.0));
+        assert_near(to_screen(plot, 1.0, 0.0), pos2(624.0, 258.0));
+        assert_near(to_screen(plot, 1.0, 1.0), pos2(624.0, 18.0));
+        assert_near(to_screen(plot, 0.6, 1.0), pos2(390.4, 18.0));
+    }
+
+    #[test]
+    fn playhead_at_0_42_is_where_the_mockup_draws_it() {
+        let x = playhead_x(plot_rect(editor()), 0.42);
+        assert!((x - 285.28).abs() < 0.01, "got {x}");
+    }
+
+    #[test]
+    fn classic_pump_tension_handles_match_the_mockup() {
+        let plot = plot_rect(editor());
+        let handles: Vec<Pos2> = tension_handles(FACTORY_PRESETS[0].points, plot).collect();
+        assert_eq!(handles.len(), 2);
+        assert_near(handles[0], pos2(215.2, 192.16));
+        assert_near(handles[1], pos2(507.2, 18.0));
+    }
+
+    #[test]
+    fn hold_segment_is_flat_then_jumps_and_has_no_tension_handle() {
+        let plot = plot_rect(editor());
+        let points = [
+            Point {
+                x: 0.0,
+                y: 0.5,
+                tension: 0.0,
+                mode: SegMode::Hold,
+            },
+            Point::new(0.5, 1.0),
+            Point::new(1.0, 1.0),
+        ];
+        let line = curve_polyline(&points, plot);
+        let jump_x = to_screen(plot, 0.5, 0.0).x;
+        let held_y = to_screen(plot, 0.0, 0.5).y;
+        let top_y = to_screen(plot, 0.0, 1.0).y;
+
+        let jump = line
+            .windows(2)
+            .position(|w| w[0].x == jump_x && w[1].x == jump_x)
+            .expect("no vertical step at the hold's end");
+        assert_eq!(line[jump].y, held_y);
+        assert_eq!(line[jump + 1].y, top_y);
+        // Flat before the jump.
+        assert!(line[..=jump].iter().all(|p| p.y == held_y));
+
+        // Only the Curve segment after the jump gets a handle.
+        let handles: Vec<Pos2> = tension_handles(&points, plot).collect();
+        assert_eq!(handles.len(), 1);
+        assert_near(handles[0], to_screen(plot, 0.75, 1.0));
+    }
+
+    #[test]
+    fn polyline_is_dense_ordered_and_hits_every_point() {
+        let plot = plot_rect(editor());
+        let points = FACTORY_PRESETS[0].points;
+        let line = curve_polyline(points, plot);
+        assert!(line.len() >= 584, "only {} vertices", line.len());
+        assert!(line.windows(2).all(|w| w[0].x <= w[1].x && w[0] != w[1]));
+        for p in points {
+            let at = to_screen(plot, p.x, p.y);
+            assert!(line.contains(&at), "missing point {at:?}");
+        }
+    }
+
+    #[test]
+    fn water_covers_exactly_the_area_under_a_flat_curve() {
+        let plot = plot_rect(editor());
+        let line = curve_polyline(FACTORY_PRESETS[7].points, plot);
+        let mesh = water_mesh(&line, plot.bottom());
+        assert!(mesh.is_valid());
+        let area: f32 = mesh
+            .triangles()
+            .map(|[a, b, c]| {
+                let [a, b, c] = [a, b, c].map(|i| mesh.vertices[i as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum();
+        assert!((area - plot.area()).abs() < 1.0, "area {area}");
+    }
+}
