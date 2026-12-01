@@ -180,6 +180,29 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_jump_with_a_long_cycle_follows_the_song_position() {
+        let mut clock = HostClock::default();
+        // A 4-bar (16-beat) cycle inside a loop from beat 4 to beat 12. The
+        // loop is shorter than the cycle, so the jump lands mid-cycle.
+        let before_jump = clock.begin_block(playing_at(11.75, 128.0), SR, 512);
+        assert_close(before_jump.phase(0, 16.0, 0.0), 11.75 / 16.0);
+
+        let after_jump = clock.begin_block(playing_at(4.0, 128.0), SR, 512);
+        assert_close(after_jump.phase(0, 16.0, 0.0), 0.25);
+    }
+
+    #[test]
+    fn phase_wraps_inside_a_block_with_an_offset() {
+        let mut clock = HostClock::default();
+        // With a quarter-cycle offset, the new cycle starts at beat 0.25.
+        // The block starts at beat 0.2 and crosses it.
+        let block = clock.begin_block(playing_at(0.2, 120.0), SR, 4_800);
+        assert_close(block.phase(0, 1.0, 0.25), 0.95);
+        // 2 400 samples at 120 BPM and 48 kHz is 0.1 beats: now at beat 0.3.
+        assert_close(block.phase(2_400, 1.0, 0.25), 0.05);
+    }
+
+    #[test]
     fn positive_offset_moves_the_curve_later() {
         let mut clock = HostClock::default();
         // With a quarter-cycle offset, the cycle starts a quarter beat late.
