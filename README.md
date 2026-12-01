@@ -10,7 +10,7 @@ Ebb was inspired by Nicky Romero Kickstart.
 
 ## Status
 
-Early development. The plugin loads and passes audio through, but it does not duck anything yet.
+Early development. Ebb ducks in time with the song using one built-in curve, Classic Pump. You can set the mix, the length of each pump (from a 1/16 note to four bars), an offset that slides the pump earlier or later, and the smoothing. The drawable curve, the editor and the sidechain and MIDI triggers come later.
 
 ## Building
 
