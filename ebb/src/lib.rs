@@ -26,12 +26,6 @@ const PROBE_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(360.0, 240.0);
 /// How long the probe's peak meter takes to fall by 12 dB in silence.
 const PEAK_DECAY_MS: f32 = 300.0;
 
-/// Cycle length in quarter notes: one beat.
-const CYCLE_BEATS: f64 = 1.0;
-
-/// Smoothing time on the gain, to stop clicks when the curve drops.
-const SMOOTH_MS: f32 = 0.5;
-
 pub struct Ebb {
     params: Arc<EbbParams>,
 
@@ -129,7 +123,6 @@ impl Plugin for Ebb {
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
-        self.gain.set_time(SMOOTH_MS, self.sample_rate);
 
         // 0.25 is -12 dB. Spread that drop over PEAK_DECAY_MS worth of samples.
         let decay_samples = buffer_config.sample_rate * PEAK_DECAY_MS / 1000.0;
@@ -158,9 +151,13 @@ impl Plugin for Ebb {
             .clock
             .begin_block(host, self.sample_rate, buffer.samples());
         let mix = self.params.mix.value();
+        let cycle_beats = self.params.length.value().beats();
+        let offset = f64::from(self.params.offset.value());
+        self.gain
+            .set_time(self.params.smooth.value(), self.sample_rate);
 
         for (n, channel_samples) in buffer.iter_samples().enumerate() {
-            let phase = position.phase(n, CYCLE_BEATS, 0.0);
+            let phase = position.phase(n, cycle_beats, offset);
             // Mix blends between no duck (gain 1) and the full curve.
             let target = 1.0 - mix * (1.0 - curve::classic_pump(phase));
             let gain = self.gain.next(target);
