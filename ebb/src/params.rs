@@ -102,3 +102,33 @@ impl Default for EbbParams {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_map_to_the_right_number_of_beats() {
+        let expected = [
+            (Length::Sixteenth, 0.25),
+            (Length::Eighth, 0.5),
+            (Length::Quarter, 1.0),
+            (Length::Half, 2.0),
+            (Length::Whole, 4.0),
+            (Length::TwoWhole, 8.0),
+            (Length::FourWhole, 16.0),
+        ];
+        for (length, beats) in expected {
+            assert_eq!(length.beats(), beats, "{length:?}");
+        }
+    }
+
+    #[test]
+    fn default_settings_pump_once_per_beat_with_no_offset() {
+        let params = EbbParams::default();
+        assert_eq!(params.mix.value(), 1.0);
+        assert_eq!(params.length.value(), Length::Quarter);
+        assert_eq!(params.offset.value(), 0.0);
+        assert_eq!(params.smooth.value(), 0.5);
+    }
+}
