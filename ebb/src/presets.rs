@@ -481,4 +481,279 @@ mod tests {
         assert!(gain("Long Breath", 0.5) < 0.6);
         assert_eq!(gain("Long Breath", 0.9), 1.0);
     }
+
+    // ---- User presets ----
+
+    /// A fresh, empty folder for one test, removed when the test ends.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(test: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("ebb-presets-test-{}-{test}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn some_curve() -> Curve {
+        Curve::from_points(&[
+            bent(0.0, 0.0, 0.3),
+            hold(0.4, 0.5),
+            Point::new(0.6, 1.0),
+            Point::new(1.0, 1.0),
+        ])
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn format_error(result: Result<(String, Curve), PresetError>) -> String {
+        match result {
+            Err(PresetError::Format(reason)) => reason,
+            other => panic!("expected a format error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_saved_preset_loads_back_with_the_same_name_and_curve() {
+        let dir = TempDir::new("round_trip");
+        let curve = some_curve();
+        let path = save_user_preset(dir.path(), "  My Pump ", &curve).unwrap();
+        assert_eq!(path, dir.path().join("My Pump.ebb.json"));
+
+        let (name, loaded) = load_user_preset(&path).unwrap();
+        assert_eq!(name, "My Pump");
+        assert_eq!(loaded, curve);
+    }
+
+    #[test]
+    fn the_saved_file_follows_the_preset_format() {
+        let dir = TempDir::new("file_format");
+        let path = save_user_preset(dir.path(), "My Pump", &some_curve()).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains('\n'), "not pretty-printed: {text}");
+
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["format"], 1);
+        assert_eq!(json["name"], "My Pump");
+        let first = &json["points"][0];
+        assert_eq!(first["x"], 0.0);
+        assert_eq!(first["y"], 0.0);
+        assert!((first["tension"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+        assert_eq!(first["mode"], "Curve");
+        assert_eq!(json["points"][1]["mode"], "Hold");
+        assert_eq!(json["points"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn saving_without_a_name_is_refused() {
+        let dir = TempDir::new("no_name_save");
+        let result = save_user_preset(dir.path(), "   ", &some_curve());
+        assert!(matches!(result, Err(PresetError::Format(_))), "{result:?}");
+        assert!(file_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn saving_creates_the_folder() {
+        let dir = TempDir::new("creates_folder");
+        let nested = dir.path().join("Ebb").join("presets");
+        let path = save_user_preset(&nested, "Deep", &some_curve()).unwrap();
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn listing_sorts_by_name_ignoring_case_and_skips_other_files() {
+        let dir = TempDir::new("listing");
+        let curve = some_curve();
+        for name in ["beta", "Alpha", "charlie", "Bravo"] {
+            save_user_preset(dir.path(), name, &curve).unwrap();
+        }
+        fs::write(dir.path().join("notes.txt"), "not a preset").unwrap();
+        fs::write(dir.path().join("other.json"), "{}").unwrap();
+        fs::write(dir.path().join("broken.ebb.json"), "{ nope").unwrap();
+        // The extension matches whatever its case.
+        fs::write(
+            dir.path().join("Shouty.EBB.JSON"),
+            r#"{"format":1,"name":"delta","points":[]}"#,
+        )
+        .unwrap();
+
+        let names: Vec<String> = list_user_presets(dir.path())
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["Alpha", "beta", "Bravo", "charlie", "delta"]);
+    }
+
+    #[test]
+    fn listed_presets_point_at_their_files() {
+        let dir = TempDir::new("listed_paths");
+        let path = save_user_preset(dir.path(), "One", &some_curve()).unwrap();
+        assert_eq!(
+            list_user_presets(dir.path()),
+            [UserPreset {
+                name: "One".to_string(),
+                path
+            }]
+        );
+    }
+
+    #[test]
+    fn a_missing_folder_lists_nothing() {
+        let dir = TempDir::new("missing");
+        assert!(list_user_presets(&dir.path().join("does not exist")).is_empty());
+    }
+
+    #[test]
+    fn saving_the_same_name_again_overwrites_the_file() {
+        let dir = TempDir::new("overwrite");
+        let first = save_user_preset(dir.path(), "Mine", &some_curve()).unwrap();
+        let flat = Curve::flat();
+        let second = save_user_preset(dir.path(), "Mine", &flat).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(file_names(dir.path()), ["Mine.ebb.json"]);
+        assert_eq!(load_user_preset(&second).unwrap().1, flat);
+    }
+
+    #[test]
+    fn file_names_avoid_what_windows_forbids() {
+        assert_eq!(
+            safe_file_stem(r#"a/b\c:d*e?f"g<h>i|j"#),
+            "a_b_c_d_e_f_g_h_i_j"
+        );
+        assert_eq!(safe_file_stem("tab\there\u{1}"), "tab_here_");
+        assert_eq!(safe_file_stem("Ends with dots. . ."), "Ends with dots");
+        assert_eq!(safe_file_stem("..."), "Preset");
+        assert_eq!(safe_file_stem("con"), "_con");
+        assert_eq!(safe_file_stem("Lpt9"), "_Lpt9");
+        assert_eq!(safe_file_stem("NUL.mix"), "_NUL.mix");
+        assert_eq!(safe_file_stem("COM10"), "COM10");
+        assert_eq!(safe_file_stem("Console"), "Console");
+        assert_eq!(safe_file_stem("Plain Name"), "Plain Name");
+    }
+
+    #[test]
+    fn odd_names_save_to_safe_files_but_keep_the_name_as_typed() {
+        let dir = TempDir::new("odd_names");
+        let curve = some_curve();
+        for (typed, file) in [
+            ("Kick: 1/4?", "Kick_ 1_4_.ebb.json"),
+            ("aux", "_aux.ebb.json"),
+            ("Dots...", "Dots.ebb.json"),
+            ("???", "___.ebb.json"),
+        ] {
+            let path = save_user_preset(dir.path(), typed, &curve).unwrap();
+            assert_eq!(path, dir.path().join(file), "for {typed:?}");
+            assert_eq!(load_user_preset(&path).unwrap().0, typed);
+        }
+    }
+
+    #[test]
+    fn loading_refuses_an_unknown_format_number() {
+        let dir = TempDir::new("wrong_format");
+        let path = dir.path().join("future.ebb.json");
+        fs::write(
+            &path,
+            r#"{"format":2,"name":"Future","points":"something new"}"#,
+        )
+        .unwrap();
+        let reason = format_error(load_user_preset(&path));
+        assert!(reason.contains("format"), "{reason}");
+    }
+
+    #[test]
+    fn loading_refuses_bad_json() {
+        let dir = TempDir::new("bad_json");
+        let path = dir.path().join("bad.ebb.json");
+        fs::write(&path, r#"{"format":1,"name":"Half"#).unwrap();
+        format_error(load_user_preset(&path));
+
+        fs::write(&path, r#"{"format":1,"name":"No points"}"#).unwrap();
+        format_error(load_user_preset(&path));
+    }
+
+    #[test]
+    fn loading_refuses_an_empty_name() {
+        let dir = TempDir::new("empty_name");
+        let path = dir.path().join("blank.ebb.json");
+        for name in ["", "   "] {
+            let json = format!(r#"{{"format":1,"name":"{name}","points":[]}}"#);
+            fs::write(&path, json).unwrap();
+            format_error(load_user_preset(&path));
+        }
+    }
+
+    #[test]
+    fn loading_a_missing_file_is_an_io_error() {
+        let dir = TempDir::new("missing_file");
+        let result = load_user_preset(&dir.path().join("gone.ebb.json"));
+        assert!(matches!(result, Err(PresetError::Io(_))), "{result:?}");
+    }
+
+    #[test]
+    fn a_hand_edited_file_loads_as_a_valid_curve() {
+        let dir = TempDir::new("hand_edited");
+        let path = dir.path().join("edited.ebb.json");
+        // Unsorted, out of range, and missing both endpoints.
+        fs::write(
+            &path,
+            r#"{
+                "format": 1,
+                "name": "Edited",
+                "points": [
+                    {"x": 0.7, "y": 1.5, "tension": 0.0, "mode": "Curve"},
+                    {"x": 0.2, "y": -0.3, "tension": 4.0, "mode": "Hold"}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let (name, curve) = load_user_preset(&path).unwrap();
+        assert_eq!(name, "Edited");
+        let mut normalized = curve.clone();
+        normalized.normalize();
+        assert_eq!(curve, normalized, "loading did not normalize");
+        assert_eq!(curve.points.first().unwrap().x, 0.0);
+        assert_eq!(curve.points.last().unwrap().x, 1.0);
+        assert!(curve.points.windows(2).all(|w| w[0].x < w[1].x));
+        assert!(curve.points.iter().all(|p| (0.0..=1.0).contains(&p.y)));
+    }
+
+    #[test]
+    fn errors_read_as_plain_messages() {
+        let io = PresetError::from(std::io::Error::other("disk full"));
+        assert_eq!(
+            io.to_string(),
+            "could not read or write the preset file: disk full"
+        );
+        let format = PresetError::Format("the preset has no name".to_string());
+        assert_eq!(
+            format.to_string(),
+            "not a valid Ebb preset: the preset has no name"
+        );
+    }
+
+    #[test]
+    fn user_presets_live_in_ebb_presets() {
+        let dir = user_presets_dir().expect("no config folder on this system");
+        assert!(dir.ends_with(Path::new("Ebb").join("presets")), "{dir:?}");
+    }
 }
