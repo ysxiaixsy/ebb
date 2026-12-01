@@ -1432,4 +1432,111 @@ mod tests {
         let mid = cubic_point(p0, p1, p2, p3, 0.5);
         assert!(close(mid.x, 0.5) && close(mid.y, 0.75));
     }
+
+    #[test]
+    fn a_typed_name_is_trimmed_before_saving() {
+        let none: [&str; 0] = [];
+        assert_eq!(
+            check_save_name("  Big Pump \t", none),
+            SaveCheck::New("Big Pump".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_blank_name_saves_nothing() {
+        assert_eq!(check_save_name("", ["Mine"]), SaveCheck::Empty);
+        assert_eq!(check_save_name("   ", ["Mine"]), SaveCheck::Empty);
+    }
+
+    #[test]
+    fn an_existing_name_asks_before_replacing_whatever_its_case() {
+        let existing = ["Big Pump", "Slow"];
+        assert_eq!(
+            check_save_name(" big PUMP ", existing),
+            SaveCheck::Replaces("big PUMP".to_owned())
+        );
+        assert_eq!(
+            check_save_name("Big Pump 2", existing),
+            SaveCheck::New("Big Pump 2".to_owned())
+        );
+    }
+
+    #[test]
+    fn names_match_ignoring_case_and_outer_spaces() {
+        assert!(name_taken("ÉTÉ", ["été"]));
+        assert!(name_taken("slow", ["Fast", " Slow "]));
+        assert!(!name_taken("Slo", ["Slow"]));
+        let none: [&str; 0] = [];
+        assert!(!name_taken("Slow", none));
+    }
+
+    /// The preset lists' height, laid out as `preset_menu_contents` does:
+    /// two captions, the rows 2 px apart, a separator, and one dim line when
+    /// there are no user presets.
+    fn preset_list_height(factory: usize, user: usize) -> f32 {
+        let rows =
+            |n: usize| n as f32 * MENU_ITEM_HEIGHT + n.saturating_sub(1) as f32 * MENU_ITEM_GAP;
+        2.0 * MENU_CAPTION_HEIGHT + rows(factory) + MENU_SEPARATOR_HEIGHT + rows(user.max(1))
+    }
+
+    /// Where the preset lists start in the window: under the preset box
+    /// (top bar y 6.5), the gap, and the menu's border and padding.
+    const LIST_TOP: f32 = 6.5 + theme::FIELD_HEIGHT + MENU_GAP + 1.0 + MENU_PADDING;
+
+    #[test]
+    fn the_preset_menu_fits_the_window_without_scrolling_at_first() {
+        let factory = crate::presets::FACTORY_PRESETS.len();
+        let max =
+            preset_list_max_height(LIST_TOP, theme::WINDOW_HEIGHT, preset_footer_height(false));
+        assert!(preset_list_height(factory, 0) <= max);
+        assert!(preset_list_height(factory, 1) <= max);
+    }
+
+    #[test]
+    fn many_user_presets_scroll_and_the_menu_still_fits() {
+        let factory = crate::presets::FACTORY_PRESETS.len();
+        for confirming in [false, true] {
+            let footer = preset_footer_height(confirming);
+            let max = preset_list_max_height(LIST_TOP, theme::WINDOW_HEIGHT, footer);
+            assert!(preset_list_height(factory, 30) > max);
+            let bottom = LIST_TOP + max + footer + MENU_PADDING + 1.0;
+            assert!(bottom <= theme::WINDOW_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn the_replace_question_adds_one_row_to_the_footer() {
+        let added = preset_footer_height(true) - preset_footer_height(false);
+        assert!(close(added, MENU_ITEM_HEIGHT + MENU_ITEM_GAP));
+    }
+
+    #[test]
+    fn the_preset_lists_keep_two_rows_in_a_tiny_window() {
+        assert_eq!(
+            preset_list_max_height(LIST_TOP, 100.0, preset_footer_height(false)),
+            MENU_LIST_MIN_HEIGHT
+        );
+    }
+
+    #[test]
+    fn the_snap_knob_slides_from_left_to_right() {
+        let track = Rect::from_min_size(pos2(100.0, 20.0), TOGGLE_SIZE);
+        assert_eq!(toggle_knob_center(track, 0.0), pos2(108.0, 28.0));
+        assert_eq!(toggle_knob_center(track, 1.0), pos2(120.0, 28.0));
+        assert_eq!(toggle_knob_center(track, 0.5), pos2(114.0, 28.0));
+        // Overshooting animations stay on the track.
+        assert_eq!(toggle_knob_center(track, 1.5), pos2(120.0, 28.0));
+    }
+
+    #[test]
+    fn the_settings_panel_opens_inside_the_window() {
+        // The button's top-left corner is at (596, 21.5) in the bottom bar.
+        let button_top = theme::WINDOW_HEIGHT - theme::BOTTOM_BAR_HEIGHT + 21.5;
+        let button_right = 596.0 + 30.0;
+        let content = MENU_ITEM_HEIGHT + MENU_ITEM_GAP + SETTINGS_FIELD_ROW_HEIGHT;
+        let panel_height = content + 2.0 * (MENU_PADDING + 1.0);
+        assert!(button_top - MENU_GAP - panel_height >= 0.0);
+        assert!(button_right - SETTINGS_PANEL_WIDTH >= 0.0);
+        assert!(button_right <= theme::WINDOW_WIDTH);
+    }
 }
