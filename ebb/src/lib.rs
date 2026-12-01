@@ -9,11 +9,16 @@ use nice_plug_egui::{
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+mod clock;
+mod curve;
 mod params;
 mod probe;
+mod smoother;
 
+use clock::{HostClock, HostTransport};
 use params::EbbParams;
 use probe::{ProbeEditor, ProbeState};
+use smoother::OnePole;
 
 /// Size of the temporary probe window.
 const PROBE_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(360.0, 240.0);
@@ -21,8 +26,22 @@ const PROBE_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(360.0, 240.0);
 /// How long the probe's peak meter takes to fall by 12 dB in silence.
 const PEAK_DECAY_MS: f32 = 300.0;
 
+/// Cycle length in quarter notes: one beat.
+const CYCLE_BEATS: f64 = 1.0;
+
+/// Smoothing time on the gain, to stop clicks when the curve drops.
+const SMOOTH_MS: f32 = 0.5;
+
 pub struct Ebb {
     params: Arc<EbbParams>,
+
+    /// Sample rate from the host, set in `activate()`.
+    sample_rate: f32,
+    /// Position in the pump cycle.
+    clock: HostClock,
+    /// Smooths the gain so the drop at the start of each cycle does not
+    /// click.
+    gain: OnePole,
 
     editor_state: Arc<EguiEditorState>,
     /// Lets the audio thread ask the GUI to redraw. Safe to call from
@@ -39,6 +58,9 @@ impl Default for Ebb {
     fn default() -> Self {
         Self {
             params: Arc::new(EbbParams::default()),
+            sample_rate: 44100.0,
+            clock: HostClock::default(),
+            gain: OnePole::new(1.0),
             editor_state: EguiEditorState::from_size(PROBE_WINDOW_SIZE, 1.0),
             repaint_notifier: RepaintNotifier::new(),
             probe: Arc::new(ProbeState::default()),
@@ -106,10 +128,18 @@ impl Plugin for Ebb {
         buffer_config: &BufferConfig,
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
+        self.sample_rate = buffer_config.sample_rate;
+        self.gain.set_time(SMOOTH_MS, self.sample_rate);
+
         // 0.25 is -12 dB. Spread that drop over PEAK_DECAY_MS worth of samples.
         let decay_samples = buffer_config.sample_rate * PEAK_DECAY_MS / 1000.0;
         self.peak_decay_per_sample = 0.25f32.powf(decay_samples.recip());
         true
+    }
+
+    fn reset(&mut self) {
+        self.clock.reset();
+        self.gain.reset(1.0);
     }
 
     fn process(
@@ -118,10 +148,27 @@ impl Plugin for Ebb {
         aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        // M0 passes the audio through untouched. The gain law is
-        // `1 - mix * (1 - curve)`, and until M1 there is no curve (it is
-        // always 1), so the gain is 1 whatever Mix is set to.
-        let _ = buffer;
+        let transport = context.transport();
+        let host = HostTransport {
+            playing: transport.playing,
+            tempo: transport.tempo,
+            pos_beats: transport.pos_beats(),
+        };
+        let position = self
+            .clock
+            .begin_block(host, self.sample_rate, buffer.samples());
+        let mix = self.params.mix.value();
+
+        for (n, channel_samples) in buffer.iter_samples().enumerate() {
+            let phase = position.phase(n, CYCLE_BEATS, 0.0);
+            // Mix blends between no duck (gain 1) and the full curve.
+            let target = 1.0 - mix * (1.0 - curve::classic_pump(phase));
+            let gain = self.gain.next(target);
+
+            for sample in channel_samples {
+                *sample *= gain;
+            }
+        }
 
         self.update_probe(aux, context);
 

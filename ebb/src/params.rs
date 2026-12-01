@@ -5,7 +5,7 @@ use nice_plug::prelude::*;
 #[derive(Params)]
 pub struct EbbParams {
     /// How much of the duck to apply. 0 % leaves the audio alone, 100 % applies
-    /// the full curve.
+    /// the full curve. The gain is `1 - mix * (1 - curve)`.
     ///
     /// The ID string is what FL Studio stores in saved projects. Never rename it.
     #[id = "mix"]
