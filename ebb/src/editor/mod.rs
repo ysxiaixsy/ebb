@@ -15,9 +15,9 @@ use nice_plug_egui::{Frame, NiceEguiApp};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::curve::Point;
 use crate::params::{EbbParams, SyncMode};
 use crate::presets::FACTORY_PRESETS;
+use curve_view::CurveEditor;
 
 /// The window's size at 100 % zoom.
 pub const WINDOW_SIZE: LogicalSize<f32> =
@@ -37,9 +37,8 @@ pub struct EbbEditor {
     playhead: Arc<AtomicU32>,
     /// Set while the window is open.
     gui_context: Option<GuiContext>,
-    /// The curve's points, copied from the shared curve each frame. Kept
-    /// between frames so the copy reuses its memory.
-    points: Vec<Point>,
+    /// The interactive curve editor's state (selection, drags, menu).
+    curve_editor: CurveEditor,
 }
 
 impl EbbEditor {
@@ -48,7 +47,7 @@ impl EbbEditor {
             params,
             playhead,
             gui_context: None,
-            points: Vec::new(),
+            curve_editor: CurveEditor::default(),
         }
     }
 }
@@ -112,11 +111,17 @@ impl NiceEguiApp for EbbEditor {
         );
 
         // ---- Curve editor ----
-        self.points.clear();
-        self.points.extend_from_slice(&params.curve.read().points);
+        // Edit a copy, and hand it back to the shared curve only when it
+        // changed. The audio thread picks it up on its next block.
+        let mut curve = params.curve.read().clone();
         let playhead = f32::from_bits(self.playhead.load(Ordering::Relaxed));
         let playhead = (0.0..1.0).contains(&playhead).then_some(playhead);
-        curve_view::draw(&painter, editor, &self.points, playhead);
+        if self
+            .curve_editor
+            .show(ui, editor, &mut curve, playhead, false)
+        {
+            params.curve.set(curve);
+        }
 
         // ---- Bottom bar: Mix, Length, Offset, settings ----
         widgets::mix_knob(

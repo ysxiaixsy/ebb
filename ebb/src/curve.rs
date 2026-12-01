@@ -197,11 +197,148 @@ impl Curve {
     }
 
     /// The gain at position `x` (0 to 1) in the cycle.
-    ///
-    /// Only tests use it until the editor draws the curve.
-    #[cfg(test)]
     pub fn eval(&self, x: f32) -> f32 {
         eval_points(&self.points, x)
+    }
+}
+
+/// Snap step for x while snapping is on: 1/16 of the cycle.
+pub const SNAP_X: f32 = 1.0 / 16.0;
+/// Snap step for y while snapping is on.
+pub const SNAP_Y: f32 = 0.05;
+
+/// Rounds `x` to the nearest multiple of [`SNAP_X`], within 0..=1.
+///
+/// A NaN stays NaN, so an editing operation given the result still treats it
+/// as "no change".
+pub fn snap_x(x: f32) -> f32 {
+    snap(x, SNAP_X)
+}
+
+/// Rounds `y` to the nearest multiple of [`SNAP_Y`], within 0..=1.
+///
+/// A NaN stays NaN, so an editing operation given the result still treats it
+/// as "no change".
+pub fn snap_y(y: f32) -> f32 {
+    snap(y, SNAP_Y)
+}
+
+/// Rounds `value` to the nearest multiple of `step`, then clamps it to 0..=1.
+/// Clamping after rounding also catches float error, such as 20 steps of
+/// 0.05 landing a hair above 1.
+fn snap(value: f32, step: f32) -> f32 {
+    ((value / step).round() * step).clamp(0.0, 1.0)
+}
+
+/// Editing operations. Each one keeps the curve valid (see
+/// [`Curve::normalize`]) without reordering its points, so a point's index
+/// stays the same while it is dragged.
+impl Curve {
+    /// Moves point `index` towards (`x`, `y`).
+    ///
+    /// `y` is clamped to 0..=1. `x` is clamped so the point stays at least
+    /// [`MIN_GAP`] away from both neighbours. The first and last points keep
+    /// their x (0 and 1) and only move in y. Does nothing for an index out of
+    /// range.
+    ///
+    /// A NaN `x` or `y` leaves that coordinate as it is.
+    pub fn move_point(&mut self, index: usize, x: f32, y: f32) {
+        let len = self.points.len();
+        if index >= len {
+            return;
+        }
+        if !y.is_nan() {
+            self.points[index].y = y.clamp(0.0, 1.0);
+        }
+        let is_endpoint = index == 0 || index == len - 1;
+        if is_endpoint || x.is_nan() {
+            return;
+        }
+        let prev = self.points[index - 1].x;
+        let next = self.points[index + 1].x;
+        if let Some(x) = clamp_between(x, prev, next) {
+            self.points[index].x = x;
+        }
+    }
+
+    /// Adds a point at (`x`, `y`) and returns its index.
+    ///
+    /// The new point splits the segment it lands on: its own segment (to the
+    /// next point) takes the split segment's mode and tension, and the point
+    /// before it keeps its own. Returns `None` and changes nothing if the curve
+    /// already has [`MAX_POINTS`] points, or if `x` is closer than [`MIN_GAP`]
+    /// to an existing point.
+    ///
+    /// `y` is clamped to 0..=1. A NaN `x` adds nothing; a NaN `y` puts the
+    /// point on the curve as it is at `x`, so the shape does not change.
+    pub fn insert_point(&mut self, x: f32, y: f32) -> Option<usize> {
+        if x.is_nan() || self.points.len() >= MAX_POINTS {
+            return None;
+        }
+        let x = x.clamp(0.0, 1.0);
+        // The first point after `x`. Point 0 sits at x = 0 <= x, so this is
+        // at least 1 on a valid curve.
+        let index = self.points.partition_point(|p| p.x <= x);
+        if index == 0 || index >= self.points.len() {
+            return None;
+        }
+        let before = self.points[index - 1];
+        let after = self.points[index];
+        if !far_enough(before.x, x) || !far_enough(x, after.x) {
+            return None;
+        }
+        let y = if y.is_nan() { self.eval(x) } else { y };
+        self.points.insert(
+            index,
+            Point {
+                x,
+                y: y.clamp(0.0, 1.0),
+                tension: before.tension,
+                mode: before.mode,
+            },
+        );
+        Some(index)
+    }
+
+    /// Removes point `index` and returns true. The first and last points
+    /// cannot be removed: returns false for them, and for an index out of
+    /// range.
+    pub fn delete_point(&mut self, index: usize) -> bool {
+        if !self.is_inner(index) {
+            return false;
+        }
+        self.points.remove(index);
+        true
+    }
+
+    /// Sets the tension of the segment after point `index`, clamped to
+    /// -1..=1. Does nothing for the last point or an index out of range.
+    ///
+    /// A NaN `tension` changes nothing.
+    pub fn set_tension(&mut self, index: usize, tension: f32) {
+        if tension.is_nan() || !self.has_segment_after(index) {
+            return;
+        }
+        self.points[index].tension = tension.clamp(-1.0, 1.0);
+    }
+
+    /// Sets the mode of the segment after point `index`. Does nothing for the
+    /// last point or an index out of range.
+    pub fn set_mode(&mut self, index: usize, mode: SegMode) {
+        if self.has_segment_after(index) {
+            self.points[index].mode = mode;
+        }
+    }
+
+    /// Whether point `index` exists and is neither the first nor the last.
+    fn is_inner(&self, index: usize) -> bool {
+        index > 0 && self.has_segment_after(index)
+    }
+
+    /// Whether point `index` exists and is not the last, so a segment starts
+    /// at it.
+    fn has_segment_after(&self, index: usize) -> bool {
+        index < self.points.len().saturating_sub(1)
     }
 }
 
@@ -327,6 +464,28 @@ const FLAT_POINTS: [Point; 2] = [Point::new(0.0, 1.0), Point::new(1.0, 1.0)];
 /// Whether `b` is at least [`MIN_GAP`] past `a`.
 fn far_enough(a: f32, b: f32) -> bool {
     b - a >= MIN_GAP
+}
+
+/// Clamps `x` so it is at least [`MIN_GAP`] past `prev` and before `next`,
+/// as [`far_enough`] measures it. Returns `None` if there is no such room.
+///
+/// `prev + MIN_GAP` can round so that subtracting `prev` again gives a hair
+/// less than [`MIN_GAP`], so each bound is nudged by the smallest float step
+/// until it passes the same check `normalize` uses.
+fn clamp_between(x: f32, prev: f32, next: f32) -> Option<f32> {
+    // Guards the loops below, which only end for finite bounds.
+    if !prev.is_finite() || !next.is_finite() {
+        return None;
+    }
+    let mut low = prev + MIN_GAP;
+    while !far_enough(prev, low) {
+        low = low.next_up();
+    }
+    let mut high = next - MIN_GAP;
+    while !far_enough(high, next) {
+        high = high.next_down();
+    }
+    (low <= high).then(|| x.clamp(low, high))
 }
 
 /// Where Classic Pump is back at full volume, as a fraction of the cycle.
