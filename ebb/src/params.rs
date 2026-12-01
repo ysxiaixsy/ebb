@@ -3,7 +3,13 @@
 //! The `#[id = "..."]` strings are what FL Studio stores in saved projects.
 //! Never rename them.
 
+use nice_plug::params::persist::PersistentField;
 use nice_plug::prelude::*;
+use parking_lot::{RwLock, RwLockReadGuard};
+use std::sync::Arc;
+
+use crate::curve::Curve;
+use crate::presets::FACTORY_PRESETS;
 
 #[derive(Params)]
 pub struct EbbParams {
@@ -25,6 +31,15 @@ pub struct EbbParams {
     /// curve jumps. 0 turns it off.
     #[id = "smooth"]
     pub smooth: FloatParam,
+
+    /// Temporary: picks a factory preset until the editor has a preset menu.
+    /// Changing it replaces the curve with that preset.
+    #[id = "preset_temp"]
+    pub preset: IntParam,
+
+    /// The pump curve. Saved with the project but not automatable.
+    #[persist = "curve"]
+    pub curve: SharedCurve,
 }
 
 /// Cycle lengths as note values. 1/4 is one beat.
@@ -99,7 +114,91 @@ impl Default for EbbParams {
                 .with_unit(" ms")
                 .with_step_size(0.1)
                 .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            // Shows the preset's name instead of its number.
+            preset: IntParam::new(
+                "Preset (temporary)",
+                0,
+                IntRange::Linear {
+                    min: 0,
+                    max: FACTORY_PRESETS.len() as i32 - 1,
+                },
+            )
+            .with_value_to_string(Arc::new(|index| {
+                FACTORY_PRESETS
+                    .get(index as usize)
+                    .map_or_else(String::new, |preset| preset.name.to_string())
+            }))
+            .with_string_to_value(Arc::new(|text| {
+                FACTORY_PRESETS
+                    .iter()
+                    .position(|preset| preset.name.eq_ignore_ascii_case(text.trim()))
+                    .map(|index| index as i32)
+            })),
+
+            // A new instance starts with the first factory preset, Classic Pump.
+            curve: SharedCurve::new(FACTORY_PRESETS[0].curve()),
         }
+    }
+}
+
+/// The curve, shared between the audio thread and everything that changes it
+/// (the editor, background tasks, FL Studio restoring a project).
+///
+/// A plain `RwLock` is not enough here. When a writer finds the lock taken, it
+/// goes to sleep ("parks"). The audio thread then has to wake it when it
+/// releases its read lock, and waking a thread can take a lock and allocate
+/// memory inside parking_lot, which the audio thread must never do.
+///
+/// So writers here never sleep: they retry and yield instead. The audio thread
+/// only calls [`SharedCurve::try_read`], which never waits, and releasing its
+/// lock is then always a single atomic step.
+#[derive(Clone)]
+pub struct SharedCurve(Arc<RwLock<Curve>>);
+
+impl SharedCurve {
+    pub fn new(curve: Curve) -> Self {
+        Self(Arc::new(RwLock::new(curve)))
+    }
+
+    /// For the audio thread: returns `None` at once if a writer holds the
+    /// lock. Keep the guard only long enough to copy the points.
+    pub fn try_read(&self) -> Option<RwLockReadGuard<'_, Curve>> {
+        self.0.try_read()
+    }
+
+    /// For any thread except the audio thread.
+    pub fn read(&self) -> RwLockReadGuard<'_, Curve> {
+        self.0.read()
+    }
+
+    /// Replaces the curve. Never call this on the audio thread.
+    ///
+    /// Retries until the lock is free, yielding in between, instead of going
+    /// to sleep on it (see the type's documentation for why).
+    pub fn set(&self, curve: Curve) {
+        let mut guard = loop {
+            if let Some(guard) = self.0.try_write() {
+                break guard;
+            }
+            std::thread::yield_now();
+        };
+        *guard = curve;
+    }
+}
+
+/// Lets `#[persist]` save and restore the curve. Restoring goes through
+/// [`SharedCurve::set`], so it never sleeps on the lock either.
+impl<'a> PersistentField<'a, Curve> for SharedCurve {
+    fn set(&self, new_value: Curve) {
+        SharedCurve::set(self, new_value);
+    }
+
+    fn map<F, R>(&self, f: F) -> R
+    where
+        F: Fn(&Curve) -> R,
+    {
+        f(&self.read())
     }
 }
 
@@ -130,5 +229,71 @@ mod tests {
         assert_eq!(params.length.value(), Length::Quarter);
         assert_eq!(params.offset.value(), 0.0);
         assert_eq!(params.smooth.value(), 0.5);
+    }
+
+    #[test]
+    fn a_new_instance_starts_with_classic_pump() {
+        let params = EbbParams::default();
+        assert_eq!(params.preset.value(), 0);
+        assert_eq!(*params.curve.read(), FACTORY_PRESETS[0].curve());
+    }
+
+    #[test]
+    fn the_preset_parameter_shows_and_accepts_preset_names() {
+        let params = EbbParams::default();
+        for (index, preset) in FACTORY_PRESETS.iter().enumerate() {
+            let normalized = params.preset.preview_normalized(index as i32);
+            assert_eq!(
+                params.preset.normalized_value_to_string(normalized, false),
+                preset.name
+            );
+            assert_eq!(
+                params.preset.string_to_normalized_value(preset.name),
+                Some(normalized)
+            );
+        }
+        // Typed names are matched without caring about case or spaces.
+        let gate = params.preset.string_to_normalized_value("  gate ");
+        assert_eq!(gate.map(|n| params.preset.preview_plain(n)), Some(4));
+    }
+
+    #[test]
+    fn shared_curve_clones_see_the_same_curve() {
+        let shared = SharedCurve::new(FACTORY_PRESETS[0].curve());
+        let other = shared.clone();
+        other.set(FACTORY_PRESETS[4].curve());
+        assert_eq!(*shared.read(), FACTORY_PRESETS[4].curve());
+        assert_eq!(*shared.try_read().unwrap(), FACTORY_PRESETS[4].curve());
+    }
+
+    #[test]
+    fn saving_and_restoring_the_curve_round_trips() {
+        let saved = SharedCurve::new(FACTORY_PRESETS[5].curve());
+        let restored = SharedCurve::new(FACTORY_PRESETS[0].curve());
+
+        // What `#[persist]` does when FL saves and then reopens a project.
+        let json = PersistentField::map(&saved, |curve| serde_json::to_string(curve).unwrap());
+        PersistentField::set(&restored, serde_json::from_str::<Curve>(&json).unwrap());
+
+        assert_eq!(*restored.read(), FACTORY_PRESETS[5].curve());
+    }
+
+    #[test]
+    fn a_writer_waits_for_a_reader_and_then_gets_in() {
+        let shared = SharedCurve::new(FACTORY_PRESETS[0].curve());
+        let reader = shared.try_read().unwrap();
+
+        let writer = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.set(FACTORY_PRESETS[7].curve()))
+        };
+        // While the reader holds the lock, the writer cannot get in.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!writer.is_finished());
+        assert_eq!(*reader, FACTORY_PRESETS[0].curve());
+
+        drop(reader);
+        writer.join().unwrap();
+        assert_eq!(*shared.read(), FACTORY_PRESETS[7].curve());
     }
 }

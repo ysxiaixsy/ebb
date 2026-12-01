@@ -15,7 +15,9 @@ Ebb was inspired by Nicky Romero Kickstart.
 
 ## Status
 
-Early development. Ebb ducks in time with the song using one built-in curve, Classic Pump. You can set the mix, the length of each pump (from a 1/16 note to four bars), an offset that slides the pump earlier or later, and the smoothing. The drawable curve, the editor and the sidechain and MIDI triggers come later.
+Early development. Ebb ducks in time with the song. The pump shape is a curve made of points, saved with your project, and eight factory presets are built in: Classic Pump, Hard Cut, Soft Swell, Long Breath, Gate, Double Pump, Reverse and Flat. You can set the mix, the length of each pump (from a 1/16 note to four bars), an offset that slides the pump earlier or later, and the smoothing.
+
+For now a temporary "Preset" parameter picks the curve, since there is no editor yet. Drawing your own curve, the editor and the sidechain and MIDI triggers come later.
 
 ## Building
 
