@@ -256,4 +256,44 @@ mod tests {
         let gate = params.preset.string_to_normalized_value("  gate ");
         assert_eq!(gate.map(|n| params.preset.preview_plain(n)), Some(4));
     }
+
+    #[test]
+    fn shared_curve_clones_see_the_same_curve() {
+        let shared = SharedCurve::new(FACTORY_PRESETS[0].curve());
+        let other = shared.clone();
+        other.set(FACTORY_PRESETS[4].curve());
+        assert_eq!(*shared.read(), FACTORY_PRESETS[4].curve());
+        assert_eq!(*shared.try_read().unwrap(), FACTORY_PRESETS[4].curve());
+    }
+
+    #[test]
+    fn saving_and_restoring_the_curve_round_trips() {
+        let saved = SharedCurve::new(FACTORY_PRESETS[5].curve());
+        let restored = SharedCurve::new(FACTORY_PRESETS[0].curve());
+
+        // What `#[persist]` does when FL saves and then reopens a project.
+        let json = PersistentField::map(&saved, |curve| serde_json::to_string(curve).unwrap());
+        PersistentField::set(&restored, serde_json::from_str::<Curve>(&json).unwrap());
+
+        assert_eq!(*restored.read(), FACTORY_PRESETS[5].curve());
+    }
+
+    #[test]
+    fn a_writer_waits_for_a_reader_and_then_gets_in() {
+        let shared = SharedCurve::new(FACTORY_PRESETS[0].curve());
+        let reader = shared.try_read().unwrap();
+
+        let writer = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.set(FACTORY_PRESETS[7].curve()))
+        };
+        // While the reader holds the lock, the writer cannot get in.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!writer.is_finished());
+        assert_eq!(*reader, FACTORY_PRESETS[0].curve());
+
+        drop(reader);
+        writer.join().unwrap();
+        assert_eq!(*shared.read(), FACTORY_PRESETS[7].curve());
+    }
 }
