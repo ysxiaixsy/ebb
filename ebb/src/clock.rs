@@ -441,4 +441,307 @@ mod tests {
         let block = clock.begin_block(stopped(Some(120.0)), SR, 512);
         assert_close(block.phase(0, 1.0, 0.0), 0.0);
     }
+
+    /// Ticks `n` samples and returns the last state.
+    fn tick_n(clock: &mut TriggerClock, n: usize, cycle: f64) -> TriggerState {
+        let mut state = TriggerState::Idle;
+        for _ in 0..n {
+            state = clock.tick(cycle);
+        }
+        state
+    }
+
+    fn assert_playing(state: TriggerState, expected: f32) {
+        match state {
+            TriggerState::Playing(phase) => assert_close(phase, expected),
+            other => panic!("expected Playing({expected}), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trigger_clock_is_idle_before_any_trigger() {
+        let mut clock = TriggerClock::default();
+        for _ in 0..1_000 {
+            assert_eq!(clock.tick(100.0), TriggerState::Idle);
+        }
+    }
+
+    #[test]
+    fn a_trigger_plays_from_zero_on_the_same_sample() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, 0.0, 100.0);
+        assert_eq!(clock.tick(100.0), TriggerState::Playing(0.0));
+        // Samples 1 to 49 move on; sample 50 is half way.
+        tick_n(&mut clock, 49, 100.0);
+        assert_playing(clock.tick(100.0), 0.5);
+    }
+
+    #[test]
+    fn the_curve_plays_once_and_stops() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, 0.0, 100.0);
+        for n in 0..100 {
+            match clock.tick(100.0) {
+                TriggerState::Playing(phase) => {
+                    assert!((0.0..1.0).contains(&phase), "phase {phase} at {n}");
+                    assert_close(phase, n as f32 / 100.0);
+                }
+                other => panic!("expected Playing at sample {n}, got {other:?}"),
+            }
+        }
+        // Exactly 100 samples played: the curve does not loop.
+        for _ in 0..500 {
+            assert_eq!(clock.tick(100.0), TriggerState::Idle);
+        }
+    }
+
+    #[test]
+    fn a_long_odd_cycle_still_ends_after_exactly_its_length() {
+        let cycle = cycle_samples(16.0, Some(97.0), 44_100.0);
+        let whole = cycle.ceil() as usize;
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, 0.0, cycle);
+        for n in 0..whole {
+            let state = clock.tick(cycle);
+            assert!(
+                matches!(state, TriggerState::Playing(p) if (0.0..1.0).contains(&p)),
+                "sample {n}: {state:?}"
+            );
+        }
+        assert_eq!(clock.tick(cycle), TriggerState::Idle);
+    }
+
+    #[test]
+    fn holdoff_ignores_a_trigger_too_soon() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(100, 0.0, 1_000.0);
+        tick_n(&mut clock, 99, 1_000.0);
+        // 99 samples after the first trigger: too soon, the curve carries on.
+        clock.trigger(100, 0.0, 1_000.0);
+        assert_playing(clock.tick(1_000.0), 0.099);
+    }
+
+    #[test]
+    fn holdoff_accepts_a_trigger_once_enough_samples_passed() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(100, 0.0, 1_000.0);
+        tick_n(&mut clock, 100, 1_000.0);
+        clock.trigger(100, 0.0, 1_000.0);
+        assert_eq!(clock.tick(1_000.0), TriggerState::Playing(0.0));
+    }
+
+    #[test]
+    fn an_ignored_trigger_does_not_restart_the_holdoff() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(100, 0.0, 1_000.0);
+        tick_n(&mut clock, 50, 1_000.0);
+        clock.trigger(100, 0.0, 1_000.0); // ignored
+        tick_n(&mut clock, 50, 1_000.0);
+        // 100 samples after the counted one: this trigger counts.
+        clock.trigger(100, 0.0, 1_000.0);
+        assert_eq!(clock.tick(1_000.0), TriggerState::Playing(0.0));
+    }
+
+    #[test]
+    fn a_retrigger_mid_curve_restarts_at_zero() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, 0.0, 100.0);
+        tick_n(&mut clock, 60, 100.0);
+        clock.trigger(0, 0.0, 100.0);
+        assert_eq!(clock.tick(100.0), TriggerState::Playing(0.0));
+        // And it plays a full cycle again from there.
+        assert_playing(tick_n(&mut clock, 99, 100.0), 0.99);
+        assert_eq!(clock.tick(100.0), TriggerState::Idle);
+    }
+
+    #[test]
+    fn positive_offset_waits_then_plays_from_zero() {
+        let mut clock = TriggerClock::default();
+        // A quarter of a 100-sample cycle: wait 25 samples.
+        clock.trigger(0, 0.25, 100.0);
+        for n in 0..25 {
+            assert_eq!(clock.tick(100.0), TriggerState::Waiting, "sample {n}");
+        }
+        assert_eq!(clock.tick(100.0), TriggerState::Playing(0.0));
+        assert_playing(tick_n(&mut clock, 99, 100.0), 0.99);
+        assert_eq!(clock.tick(100.0), TriggerState::Idle);
+    }
+
+    #[test]
+    fn positive_offset_rounds_the_wait_to_whole_samples() {
+        let mut clock = TriggerClock::default();
+        // 0.1 * 33 = 3.3, rounded to 3 samples.
+        clock.trigger(0, 0.1, 33.0);
+        assert_eq!(tick_n(&mut clock, 3, 33.0), TriggerState::Waiting);
+        assert_eq!(clock.tick(33.0), TriggerState::Playing(0.0));
+    }
+
+    #[test]
+    fn negative_offset_starts_at_once_part_way_in() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, -0.25, 100.0);
+        assert_playing(clock.tick(100.0), 0.25);
+        // The skipped start shortens the curve: 75 samples in all.
+        assert_playing(tick_n(&mut clock, 74, 100.0), 0.99);
+        assert_eq!(clock.tick(100.0), TriggerState::Idle);
+    }
+
+    #[test]
+    fn offset_is_clamped_to_half_a_cycle() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, -3.0, 100.0);
+        assert_playing(clock.tick(100.0), 0.5);
+
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, 3.0, 100.0);
+        assert_eq!(tick_n(&mut clock, 50, 100.0), TriggerState::Waiting);
+        assert_eq!(clock.tick(100.0), TriggerState::Playing(0.0));
+    }
+
+    #[test]
+    fn a_trigger_during_the_wait_restarts_the_wait() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, 0.25, 100.0);
+        tick_n(&mut clock, 20, 100.0);
+        clock.trigger(0, 0.25, 100.0);
+        // A fresh 25-sample wait, not the 5 left over from the first one.
+        assert_eq!(tick_n(&mut clock, 25, 100.0), TriggerState::Waiting);
+        assert_eq!(clock.tick(100.0), TriggerState::Playing(0.0));
+    }
+
+    #[test]
+    fn a_trigger_too_soon_during_the_wait_is_ignored() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(100, 0.25, 100.0);
+        tick_n(&mut clock, 20, 100.0);
+        clock.trigger(100, 0.25, 100.0);
+        assert_eq!(tick_n(&mut clock, 5, 100.0), TriggerState::Waiting);
+        assert_eq!(clock.tick(100.0), TriggerState::Playing(0.0));
+    }
+
+    #[test]
+    fn trigger_clock_reset_goes_back_to_idle_and_forgets_the_holdoff() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(1_000, 0.0, 100.0);
+        tick_n(&mut clock, 10, 100.0);
+        clock.reset();
+        assert_eq!(clock.tick(100.0), TriggerState::Idle);
+        // The holdoff starts over: the next trigger is a first one.
+        clock.trigger(1_000, 0.0, 100.0);
+        assert_eq!(clock.tick(100.0), TriggerState::Playing(0.0));
+    }
+
+    #[test]
+    fn cycle_samples_follows_tempo_and_note_length() {
+        // 120 BPM at 48 kHz: 24 000 samples per beat.
+        assert_eq!(cycle_samples(1.0, Some(120.0), SR), 24_000.0);
+        assert_eq!(cycle_samples(4.0, Some(120.0), SR), 96_000.0);
+        // 128 BPM: 22 500 samples per beat.
+        assert_eq!(cycle_samples(1.0, Some(128.0), SR), 22_500.0);
+        assert_eq!(cycle_samples(4.0, Some(128.0), SR), 90_000.0);
+    }
+
+    #[test]
+    fn cycle_samples_falls_back_to_120_bpm() {
+        for tempo in [
+            None,
+            Some(0.0),
+            Some(-10.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            assert_eq!(cycle_samples(1.0, tempo, SR), 24_000.0, "tempo {tempo:?}");
+        }
+    }
+
+    #[test]
+    fn cycle_samples_is_never_below_one_or_broken() {
+        let cases = [
+            (0.0, Some(120.0), SR),
+            (-1.0, Some(120.0), SR),
+            (f64::NAN, Some(120.0), SR),
+            (f64::INFINITY, Some(120.0), SR),
+            (1e-9, Some(120.0), SR),
+            (1.0, Some(1e-300), SR),
+            (1.0, Some(120.0), 0.0),
+            (1.0, Some(120.0), f32::NAN),
+            (1.0, Some(120.0), f32::INFINITY),
+        ];
+        for (beats, tempo, rate) in cases {
+            let samples = cycle_samples(beats, tempo, rate);
+            assert!(
+                samples.is_finite() && samples >= 1.0,
+                "{beats}, {tempo:?}, {rate}: {samples}"
+            );
+        }
+    }
+
+    #[test]
+    fn trigger_clock_survives_broken_inputs() {
+        let weird = [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -5.0,
+            0.5,
+            1e300,
+            -1e300,
+        ];
+        for &cycle in &weird {
+            for &offset in &weird {
+                let mut clock = TriggerClock::default();
+                clock.trigger(0, offset, cycle);
+                for n in 0..10 {
+                    if n == 4 {
+                        clock.trigger(u32::MAX, offset, cycle);
+                    }
+                    if let TriggerState::Playing(phase) = clock.tick(cycle) {
+                        assert!(
+                            (0.0..1.0).contains(&phase),
+                            "cycle {cycle}, offset {offset}: phase {phase}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_cycle_plays_a_one_sample_curve() {
+        for cycle in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
+            let mut clock = TriggerClock::default();
+            clock.trigger(0, f64::NAN, cycle);
+            assert_eq!(clock.tick(cycle), TriggerState::Playing(0.0));
+            assert_eq!(clock.tick(cycle), TriggerState::Idle);
+        }
+    }
+
+    #[test]
+    fn a_tempo_change_mid_curve_keeps_the_phase_reached() {
+        let mut clock = TriggerClock::default();
+        clock.trigger(0, 0.0, 100.0);
+        tick_n(&mut clock, 50, 100.0);
+        // Half way, the cycle doubles: the phase carries on from 0.5, slower.
+        assert_playing(clock.tick(200.0), 0.5);
+        assert_playing(tick_n(&mut clock, 50, 200.0), 0.75);
+        assert_eq!(tick_n(&mut clock, 50, 200.0), TriggerState::Idle);
+    }
+
+    #[test]
+    fn a_phase_that_rounds_to_one_stays_below_one() {
+        let mut clock = TriggerClock::default();
+        // The last sample of a huge cycle is 1 - 1e-12: an f32 rounds it to 1.
+        let cycle = 1e12;
+        clock.run = Run::Playing {
+            base: 0.0,
+            elapsed: 1e12 as u64 - 1,
+            cycle,
+        };
+        match clock.tick(cycle) {
+            TriggerState::Playing(phase) => assert!(phase < 1.0, "phase {phase}"),
+            other => panic!("expected Playing, got {other:?}"),
+        }
+        assert_eq!(clock.tick(cycle), TriggerState::Idle);
+    }
 }
