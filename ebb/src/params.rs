@@ -3,8 +3,9 @@
 //! The `#[id = "..."]` strings are what FL Studio stores in saved projects.
 //! Never rename them.
 
+use nice_plug::params::persist::PersistentField;
 use nice_plug::prelude::*;
-use parking_lot::RwLock;
+use parking_lot::{RwLock, RwLockReadGuard};
 use std::sync::Arc;
 
 use crate::curve::Curve;
@@ -37,12 +38,8 @@ pub struct EbbParams {
     pub preset: IntParam,
 
     /// The pump curve. Saved with the project but not automatable.
-    ///
-    /// The GUI changes it under a short write lock. The audio thread only ever
-    /// calls `try_read()`, which never waits: if the lock is busy, it keeps
-    /// playing the previous curve for one more block.
     #[persist = "curve"]
-    pub curve: Arc<RwLock<Curve>>,
+    pub curve: SharedCurve,
 }
 
 /// Cycle lengths as note values. 1/4 is one beat.
@@ -140,8 +137,68 @@ impl Default for EbbParams {
             })),
 
             // A new instance starts with the first factory preset, Classic Pump.
-            curve: Arc::new(RwLock::new(FACTORY_PRESETS[0].curve())),
+            curve: SharedCurve::new(FACTORY_PRESETS[0].curve()),
         }
+    }
+}
+
+/// The curve, shared between the audio thread and everything that changes it
+/// (the editor, background tasks, FL Studio restoring a project).
+///
+/// A plain `RwLock` is not enough here. When a writer finds the lock taken, it
+/// goes to sleep ("parks"). The audio thread then has to wake it when it
+/// releases its read lock, and waking a thread can take a lock and allocate
+/// memory inside parking_lot, which the audio thread must never do.
+///
+/// So writers here never sleep: they retry and yield instead. The audio thread
+/// only calls [`SharedCurve::try_read`], which never waits, and releasing its
+/// lock is then always a single atomic step.
+#[derive(Clone)]
+pub struct SharedCurve(Arc<RwLock<Curve>>);
+
+impl SharedCurve {
+    pub fn new(curve: Curve) -> Self {
+        Self(Arc::new(RwLock::new(curve)))
+    }
+
+    /// For the audio thread: returns `None` at once if a writer holds the
+    /// lock. Keep the guard only long enough to copy the points.
+    pub fn try_read(&self) -> Option<RwLockReadGuard<'_, Curve>> {
+        self.0.try_read()
+    }
+
+    /// For any thread except the audio thread.
+    pub fn read(&self) -> RwLockReadGuard<'_, Curve> {
+        self.0.read()
+    }
+
+    /// Replaces the curve. Never call this on the audio thread.
+    ///
+    /// Retries until the lock is free, yielding in between, instead of going
+    /// to sleep on it (see the type's documentation for why).
+    pub fn set(&self, curve: Curve) {
+        let mut guard = loop {
+            if let Some(guard) = self.0.try_write() {
+                break guard;
+            }
+            std::thread::yield_now();
+        };
+        *guard = curve;
+    }
+}
+
+/// Lets `#[persist]` save and restore the curve. Restoring goes through
+/// [`SharedCurve::set`], so it never sleeps on the lock either.
+impl<'a> PersistentField<'a, Curve> for SharedCurve {
+    fn set(&self, new_value: Curve) {
+        SharedCurve::set(self, new_value);
+    }
+
+    fn map<F, R>(&self, f: F) -> R
+    where
+        F: Fn(&Curve) -> R,
+    {
+        f(&self.read())
     }
 }
 

@@ -17,7 +17,7 @@ mod probe;
 mod smoother;
 
 use clock::{HostClock, HostTransport};
-use curve::CurveSnapshot;
+use curve::{CurveSnapshot, MAX_POINTS, Point};
 use params::EbbParams;
 use presets::FACTORY_PRESETS;
 use probe::{ProbeEditor, ProbeState};
@@ -131,7 +131,7 @@ impl Plugin for Ebb {
         Box::new(move |task| match task {
             EbbTask::LoadFactoryPreset(index) => {
                 if let Some(preset) = FACTORY_PRESETS.get(index) {
-                    *curve.write() = preset.curve();
+                    curve.set(preset.curve());
                 }
             }
         })
@@ -173,9 +173,17 @@ impl Plugin for Ebb {
     ) -> ProcessStatus {
         // Pick up a changed curve (an edit, a preset, or FL restoring a
         // project). `try_read` never waits: if the lock is busy, the old
-        // curve plays for one more block. The lock is released right away.
-        if let Some(curve) = self.params.curve.try_read() {
-            self.curve.update(&curve.points);
+        // curve plays for one more block. Only the points are copied while
+        // the lock is held; the lookup table is rebuilt after releasing it,
+        // so a writer never waits on us for long.
+        let mut points = [Point::new(0.0, 0.0); MAX_POINTS];
+        let copied = self.params.curve.try_read().map(|curve| {
+            let len = curve.points.len().min(MAX_POINTS);
+            points[..len].copy_from_slice(&curve.points[..len]);
+            len
+        });
+        if let Some(len) = copied {
+            self.curve.update(&points[..len]);
         }
 
         // When the temporary preset parameter changes, load that preset in
