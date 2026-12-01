@@ -201,6 +201,19 @@ pub struct CurveEditor {
 }
 
 impl CurveEditor {
+    /// True while a point or a tension handle is being dragged. The window
+    /// uses it to make a whole drag one undo step.
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Forgets the selection and closes the menu, for when the curve was
+    /// replaced (undo, redo, a preset): the old indices may not fit any more.
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.menu = None;
+    }
+
     /// Draws the curve editor into `rect` (640 x 288 at 1:1) and handles the
     /// mouse. Edits change `curve` in place and keep it valid. Returns true if
     /// the curve changed this frame.
