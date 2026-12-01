@@ -97,6 +97,170 @@ impl BlockPosition {
     }
 }
 
+/// What the trigger clock says to play on one sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TriggerState {
+    /// No curve is running: before the first trigger, or after the curve
+    /// played through once. Play the curve's end value (normally full volume).
+    Idle,
+    /// A trigger arrived and a positive offset delays the curve: keep the gain
+    /// where it is.
+    Waiting,
+    /// The curve is running: play it at this phase (0 to 1).
+    Playing(f32),
+}
+
+/// The cycle position in the trigger modes (Audio and MIDI): a trigger starts
+/// the curve, which plays through once and then stops.
+///
+/// Rules (from the product spec):
+/// - A trigger only counts if at least `holdoff` samples passed since the last
+///   one that counted. The first trigger always counts.
+/// - Offset `o` (a fraction of the cycle, -0.5 to 0.5): if `o > 0`, wait
+///   `o * cycle_samples` samples after the trigger, then start at phase 0; if
+///   `o < 0`, start at once at phase `-o` (the start of the curve is skipped);
+///   if `o == 0`, start at once at phase 0.
+/// - A trigger during the wait cancels the wait and starts a new one.
+/// - While playing, the phase moves `1 / cycle_samples` per sample. When it
+///   reaches 1 the curve stops (Idle). The curve does not loop.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TriggerClock {
+    /// Where the curve is.
+    run: Run,
+    /// Samples since the last trigger that counted. `None` until the first
+    /// one, so the first trigger always counts.
+    since_trigger: Option<u64>,
+}
+
+/// The inner state of [`TriggerClock`].
+#[derive(Clone, Copy, Debug, Default)]
+enum Run {
+    /// No curve is running.
+    #[default]
+    Idle,
+    /// A positive offset delays the curve: this many more samples to wait.
+    Waiting { remaining: u64 },
+    /// The curve is running. The phase is `base + elapsed / cycle`. Counting
+    /// samples instead of adding up small steps keeps the end exact. When the
+    /// cycle length changes (a tempo change), `base` takes the phase reached
+    /// so far and the count starts again.
+    Playing { base: f64, elapsed: u64, cycle: f64 },
+}
+
+/// The largest `f32` below 1. A phase close to 1 can round up to 1.0 when
+/// it becomes an `f32`; it is held here instead.
+const LAST_PHASE: f32 = 1.0 - f32::EPSILON / 2.0;
+
+impl TriggerClock {
+    /// Back to Idle, as if no trigger ever came.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A trigger on the current sample. Call it before [`TriggerClock::tick`]
+    /// for that sample. `holdoff` is the minimum distance to the previous
+    /// counted trigger, in samples.
+    pub fn trigger(&mut self, holdoff: u32, offset: f64, cycle_samples: f64) {
+        if let Some(since) = self.since_trigger
+            && since < u64::from(holdoff)
+        {
+            return;
+        }
+        self.since_trigger = Some(0);
+
+        let cycle = sane_cycle(cycle_samples);
+        let offset = if offset.is_nan() {
+            0.0
+        } else {
+            offset.clamp(-0.5, 0.5)
+        };
+
+        self.run = if offset > 0.0 {
+            // A float-to-integer `as` saturates, it never panics.
+            Run::Waiting {
+                remaining: (offset * cycle).round() as u64,
+            }
+        } else {
+            Run::Playing {
+                base: if offset < 0.0 { -offset } else { 0.0 },
+                elapsed: 0,
+                cycle,
+            }
+        };
+    }
+
+    /// What to play on the current sample; then moves on to the next sample.
+    /// Call it exactly once per sample. A trigger on this sample (via
+    /// [`TriggerClock::trigger`]) plays phase 0 (or the skipped-to phase) on
+    /// this very sample.
+    pub fn tick(&mut self, cycle_samples: f64) -> TriggerState {
+        self.since_trigger = self.since_trigger.map(|since| since.saturating_add(1));
+
+        let cycle = sane_cycle(cycle_samples);
+
+        if let Run::Waiting { remaining } = self.run {
+            if remaining > 0 {
+                self.run = Run::Waiting {
+                    remaining: remaining - 1,
+                };
+                return TriggerState::Waiting;
+            }
+            // The wait is over: the curve starts on this sample.
+            self.run = Run::Playing {
+                base: 0.0,
+                elapsed: 0,
+                cycle,
+            };
+        }
+
+        match self.run {
+            Run::Idle | Run::Waiting { .. } => TriggerState::Idle,
+            Run::Playing {
+                mut base,
+                mut elapsed,
+                cycle: old_cycle,
+            } => {
+                if cycle != old_cycle {
+                    base += elapsed as f64 / old_cycle;
+                    elapsed = 0;
+                }
+                let phase = base + elapsed as f64 / cycle;
+
+                if phase.is_nan() || phase >= 1.0 {
+                    self.run = Run::Idle;
+                    return TriggerState::Idle;
+                }
+
+                self.run = Run::Playing {
+                    base,
+                    elapsed: elapsed.saturating_add(1),
+                    cycle,
+                };
+                TriggerState::Playing((phase as f32).clamp(0.0, LAST_PHASE))
+            }
+        }
+    }
+}
+
+/// The length of one cycle in samples, for the trigger modes. `tempo` falls
+/// back to [`FALLBACK_TEMPO`] like in host sync. Never less than 1.
+pub fn cycle_samples(cycle_beats: f64, tempo: Option<f64>, sample_rate: f32) -> f64 {
+    let tempo = tempo
+        .filter(|tempo| tempo.is_finite() && *tempo > 0.0)
+        .unwrap_or(FALLBACK_TEMPO);
+    sane_cycle(cycle_beats * 60.0 / tempo * f64::from(sample_rate))
+}
+
+/// A usable cycle length: finite and at least one sample. Anything else
+/// (NaN, infinite, zero, negative, below 1) becomes 1.
+fn sane_cycle(cycle_samples: f64) -> f64 {
+    if cycle_samples.is_finite() && cycle_samples >= 1.0 {
+        cycle_samples
+    } else {
+        1.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

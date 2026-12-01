@@ -69,20 +69,19 @@ impl EbbEditor {
     /// Carries out what the user picked in the preset menu. Runs on the GUI
     /// thread, where file access and locks are fine.
     fn apply_preset_action(&mut self, action: PresetAction) {
-        let params = &self.params;
         match action {
             PresetAction::Factory(index) => {
                 if let Some(preset) = FACTORY_PRESETS.get(index) {
-                    params.curve.set(preset.curve());
-                    set_preset_name(params, preset.name);
+                    self.params.curve.set(preset.curve());
+                    set_preset_name(&self.params, preset.name);
                 }
             }
             PresetAction::User(index) => {
-                if let Some(preset) = self.user_presets.get(index) {
-                    match presets::load_user_preset(&preset.path) {
+                if let Some(path) = self.user_presets.get(index).map(|p| p.path.clone()) {
+                    match presets::load_user_preset(&path) {
                         Ok((name, curve)) => {
-                            params.curve.set(curve);
-                            set_preset_name(params, &name);
+                            self.params.curve.set(curve);
+                            set_preset_name(&self.params, &name);
                         }
                         // The file changed or vanished since the list was
                         // read: show the folder as it is now.
@@ -92,9 +91,9 @@ impl EbbEditor {
             }
             PresetAction::SaveAs(name) => {
                 if let Some(dir) = presets::user_presets_dir() {
-                    let curve = params.curve.read().clone();
+                    let curve = self.params.curve.read().clone();
                     if presets::save_user_preset(&dir, &name, &curve).is_ok() {
-                        set_preset_name(params, &name);
+                        set_preset_name(&self.params, &name);
                     }
                 }
                 self.refresh_user_presets();
@@ -228,14 +227,24 @@ impl NiceEguiApp for EbbEditor {
             &setter,
         );
 
-        // The Thresh field joins here in Audio mode once the audio trigger
-        // exists.
+        // Audio mode only: how loud a hit must be.
+        if params.mode.value() == SyncMode::Audio {
+            widgets::caption(&painter, at(bottom_bar, 308.0, 15.5), "THRESH");
+            widgets::float_field(
+                ui,
+                place(bottom_bar, 308.0, 31.5, 70.0, theme::FIELD_HEIGHT),
+                &params.threshold,
+                &setter,
+            );
+        }
 
         widgets::settings(
             ui,
             place(bottom_bar, 596.0, 21.5, 30.0, 30.0),
             &mut self.snap,
             &params.smooth,
+            &params.holdoff,
+            &params.detect_src,
             &setter,
         );
 
