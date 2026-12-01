@@ -18,6 +18,12 @@ pub struct EbbParams {
     #[id = "mix"]
     pub mix: FloatParam,
 
+    /// What restarts the cycle: the host's song position, a hit on the
+    /// sidechain, or a MIDI note. Only host sync exists so far; the other two
+    /// modes behave like host sync until their triggers are built.
+    #[id = "mode"]
+    pub mode: EnumParam<SyncMode>,
+
     /// How long one pump cycle lasts, in note values.
     #[id = "length"]
     pub length: EnumParam<Length>,
@@ -40,6 +46,18 @@ pub struct EbbParams {
     /// The pump curve. Saved with the project but not automatable.
     #[persist = "curve"]
     pub curve: SharedCurve,
+}
+
+/// What restarts the pump cycle. Fixed `id`s, like [`Length`].
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    #[id = "host"]
+    Host,
+    #[id = "audio"]
+    Audio,
+    #[id = "midi"]
+    #[name = "MIDI"]
+    Midi,
 }
 
 /// Cycle lengths as note values. 1/4 is one beat.
@@ -94,6 +112,8 @@ impl Default for EbbParams {
                 .with_unit("%")
                 .with_value_to_string(formatters::v2s_f32_percentage(0))
                 .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            mode: EnumParam::new("Sync", SyncMode::Host),
 
             length: EnumParam::new("Length", Length::Quarter),
 
