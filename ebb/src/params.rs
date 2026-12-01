@@ -285,6 +285,16 @@ mod tests {
     }
 
     #[test]
+    fn offset_reads_as_a_whole_percentage_and_never_minus_zero() {
+        assert_eq!(offset_to_string(0.0), "0");
+        assert_eq!(offset_to_string(-0.003), "0");
+        assert_eq!(offset_to_string(-0.0), "0");
+        assert_eq!(offset_to_string(0.25), "25");
+        assert_eq!(offset_to_string(-0.5), "-50");
+        assert_eq!(offset_to_string(0.126), "13");
+    }
+
+    #[test]
     fn shared_curve_clones_see_the_same_curve() {
         let shared = SharedCurve::new(FACTORY_PRESETS[0].curve());
         let other = shared.clone();
