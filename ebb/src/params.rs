@@ -173,4 +173,30 @@ mod tests {
         assert_eq!(params.offset.value(), 0.0);
         assert_eq!(params.smooth.value(), 0.5);
     }
+
+    #[test]
+    fn a_new_instance_starts_with_classic_pump() {
+        let params = EbbParams::default();
+        assert_eq!(params.preset.value(), 0);
+        assert_eq!(*params.curve.read(), FACTORY_PRESETS[0].curve());
+    }
+
+    #[test]
+    fn the_preset_parameter_shows_and_accepts_preset_names() {
+        let params = EbbParams::default();
+        for (index, preset) in FACTORY_PRESETS.iter().enumerate() {
+            let normalized = params.preset.preview_normalized(index as i32);
+            assert_eq!(
+                params.preset.normalized_value_to_string(normalized, false),
+                preset.name
+            );
+            assert_eq!(
+                params.preset.string_to_normalized_value(preset.name),
+                Some(normalized)
+            );
+        }
+        // Typed names are matched without caring about case or spaces.
+        let gate = params.preset.string_to_normalized_value("  gate ");
+        assert_eq!(gate.map(|n| params.preset.preview_plain(n)), Some(4));
+    }
 }
