@@ -27,8 +27,9 @@ egui = { version = "0.37.0", features = ["default_fonts"] }
 # The drawn curve is shared between the GUI and the audio thread behind a
 # lock whose `try_read()` never blocks.
 parking_lot = "0.12"
-# Saves the curve in the plugin state (and later in preset files).
+# Saves the curve in the plugin state and in preset files.
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
+# User preset files are JSON.
 serde_json = "1"
+# Finds %APPDATA%, where user presets live.
+dirs = "7"

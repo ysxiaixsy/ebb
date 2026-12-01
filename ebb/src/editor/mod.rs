@@ -15,9 +15,10 @@ use nice_plug_egui::{Frame, NiceEguiApp};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::params::{EbbParams, SyncMode};
-use crate::presets::FACTORY_PRESETS;
+use crate::params::{EbbParams, PresetName, SyncMode};
+use crate::presets::{self, FACTORY_PRESETS, UserPreset};
 use curve_view::CurveEditor;
+use widgets::PresetAction;
 
 /// The window's size at 100 % zoom.
 pub const WINDOW_SIZE: LogicalSize<f32> =
@@ -39,6 +40,11 @@ pub struct EbbEditor {
     gui_context: Option<GuiContext>,
     /// The interactive curve editor's state (selection, drags, menu).
     curve_editor: CurveEditor,
+    /// Whether moved and added points snap to the grid. Set in the settings
+    /// panel; kept while the plugin is loaded.
+    snap: bool,
+    /// The user presets on disk, read when the window opens and after saving.
+    user_presets: Vec<UserPreset>,
 }
 
 impl EbbEditor {
@@ -48,8 +54,68 @@ impl EbbEditor {
             playhead,
             gui_context: None,
             curve_editor: CurveEditor::default(),
+            snap: false,
+            user_presets: Vec::new(),
         }
     }
+
+    /// Reads the user presets folder again.
+    fn refresh_user_presets(&mut self) {
+        self.user_presets = presets::user_presets_dir()
+            .map(|dir| presets::list_user_presets(&dir))
+            .unwrap_or_default();
+    }
+
+    /// Carries out what the user picked in the preset menu. Runs on the GUI
+    /// thread, where file access and locks are fine.
+    fn apply_preset_action(&mut self, action: PresetAction) {
+        let params = &self.params;
+        match action {
+            PresetAction::Factory(index) => {
+                if let Some(preset) = FACTORY_PRESETS.get(index) {
+                    params.curve.set(preset.curve());
+                    set_preset_name(params, preset.name);
+                }
+            }
+            PresetAction::User(index) => {
+                if let Some(preset) = self.user_presets.get(index) {
+                    match presets::load_user_preset(&preset.path) {
+                        Ok((name, curve)) => {
+                            params.curve.set(curve);
+                            set_preset_name(params, &name);
+                        }
+                        // The file changed or vanished since the list was
+                        // read: show the folder as it is now.
+                        Err(_) => self.refresh_user_presets(),
+                    }
+                }
+            }
+            PresetAction::SaveAs(name) => {
+                if let Some(dir) = presets::user_presets_dir() {
+                    let curve = params.curve.read().clone();
+                    if presets::save_user_preset(&dir, &name, &curve).is_ok() {
+                        set_preset_name(params, &name);
+                    }
+                }
+                self.refresh_user_presets();
+            }
+            PresetAction::OpenFolder => {
+                if let Some(dir) = presets::user_presets_dir()
+                    && std::fs::create_dir_all(&dir).is_ok()
+                {
+                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                }
+            }
+        }
+    }
+}
+
+/// Shows `name` in the preset box, without the "*".
+fn set_preset_name(params: &EbbParams, name: &str) {
+    *params.preset_name.write() = PresetName {
+        name: name.to_string(),
+        modified: false,
+    };
 }
 
 impl NiceEguiApp for EbbEditor {
@@ -60,6 +126,7 @@ impl NiceEguiApp for EbbEditor {
         _frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
         self.gui_context = Some(nice_gui_ctx);
+        self.refresh_user_presets();
         Ok(())
     }
 
@@ -94,13 +161,14 @@ impl NiceEguiApp for EbbEditor {
 
         // ---- Top bar: logo, preset, sync mode ----
         widgets::logo(&painter, at(top_bar, 14.0, 7.5));
-        let preset_name = FACTORY_PRESETS
-            .get(params.preset.value() as usize)
-            .map_or("", |preset| preset.name);
-        widgets::preset_box(
+        let preset_name = params.preset_name.read().clone();
+        let preset_action = widgets::preset_menu(
             ui,
             place(top_bar, 182.0, 6.5, 180.0, theme::FIELD_HEIGHT),
-            preset_name,
+            &preset_name.name,
+            preset_name.modified,
+            FACTORY_PRESETS,
+            &self.user_presets,
         );
         widgets::segmented(
             ui,
@@ -118,9 +186,10 @@ impl NiceEguiApp for EbbEditor {
         let playhead = (0.0..1.0).contains(&playhead).then_some(playhead);
         if self
             .curve_editor
-            .show(ui, editor, &mut curve, playhead, false)
+            .show(ui, editor, &mut curve, playhead, self.snap)
         {
             params.curve.set(curve);
+            params.preset_name.write().modified = true;
         }
 
         // ---- Bottom bar: Mix, Length, Offset, settings ----
@@ -162,7 +231,17 @@ impl NiceEguiApp for EbbEditor {
         // The Thresh field joins here in Audio mode once the audio trigger
         // exists.
 
-        widgets::settings_button(ui, place(bottom_bar, 596.0, 21.5, 30.0, 30.0));
+        widgets::settings(
+            ui,
+            place(bottom_bar, 596.0, 21.5, 30.0, 30.0),
+            &mut self.snap,
+            &params.smooth,
+            &setter,
+        );
+
+        if let Some(action) = preset_action {
+            self.apply_preset_action(action);
+        }
     }
 }
 

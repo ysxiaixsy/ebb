@@ -6,6 +6,7 @@
 use nice_plug::params::persist::PersistentField;
 use nice_plug::prelude::*;
 use parking_lot::{RwLock, RwLockReadGuard};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::curve::Curve;
@@ -38,14 +39,24 @@ pub struct EbbParams {
     #[id = "smooth"]
     pub smooth: FloatParam,
 
-    /// Temporary: picks a factory preset until the editor has a preset menu.
-    /// Changing it replaces the curve with that preset.
-    #[id = "preset_temp"]
-    pub preset: IntParam,
-
     /// The pump curve. Saved with the project but not automatable.
     #[persist = "curve"]
     pub curve: SharedCurve,
+
+    /// The name of the last preset loaded or saved, shown in the preset box.
+    /// Saved with the project. Only the GUI and the host touch it, never the
+    /// audio thread, so a plain lock is fine.
+    #[persist = "preset_name"]
+    pub preset_name: Arc<RwLock<PresetName>>,
+}
+
+/// The preset name shown in the preset box.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetName {
+    pub name: String,
+    /// True once the curve was edited after loading or saving the preset. The
+    /// box then shows a "*" after the name.
+    pub modified: bool,
 }
 
 /// What restarts the pump cycle. Fixed `id`s, like [`Length`].
@@ -135,29 +146,12 @@ impl Default for EbbParams {
                 .with_step_size(0.1)
                 .with_value_to_string(formatters::v2s_f32_rounded(1)),
 
-            // Shows the preset's name instead of its number.
-            preset: IntParam::new(
-                "Preset (temporary)",
-                0,
-                IntRange::Linear {
-                    min: 0,
-                    max: FACTORY_PRESETS.len() as i32 - 1,
-                },
-            )
-            .with_value_to_string(Arc::new(|index| {
-                FACTORY_PRESETS
-                    .get(index as usize)
-                    .map_or_else(String::new, |preset| preset.name.to_string())
-            }))
-            .with_string_to_value(Arc::new(|text| {
-                FACTORY_PRESETS
-                    .iter()
-                    .position(|preset| preset.name.eq_ignore_ascii_case(text.trim()))
-                    .map(|index| index as i32)
-            })),
-
             // A new instance starts with the first factory preset, Classic Pump.
             curve: SharedCurve::new(FACTORY_PRESETS[0].curve()),
+            preset_name: Arc::new(RwLock::new(PresetName {
+                name: FACTORY_PRESETS[0].name.to_string(),
+                modified: false,
+            })),
         }
     }
 }
@@ -261,27 +255,10 @@ mod tests {
     #[test]
     fn a_new_instance_starts_with_classic_pump() {
         let params = EbbParams::default();
-        assert_eq!(params.preset.value(), 0);
         assert_eq!(*params.curve.read(), FACTORY_PRESETS[0].curve());
-    }
-
-    #[test]
-    fn the_preset_parameter_shows_and_accepts_preset_names() {
-        let params = EbbParams::default();
-        for (index, preset) in FACTORY_PRESETS.iter().enumerate() {
-            let normalized = params.preset.preview_normalized(index as i32);
-            assert_eq!(
-                params.preset.normalized_value_to_string(normalized, false),
-                preset.name
-            );
-            assert_eq!(
-                params.preset.string_to_normalized_value(preset.name),
-                Some(normalized)
-            );
-        }
-        // Typed names are matched without caring about case or spaces.
-        let gate = params.preset.string_to_normalized_value("  gate ");
-        assert_eq!(gate.map(|n| params.preset.preview_plain(n)), Some(4));
+        let name = params.preset_name.read();
+        assert_eq!(name.name, "Classic Pump");
+        assert!(!name.modified);
     }
 
     #[test]

@@ -1,4 +1,15 @@
-//! Factory presets: curves built into the plugin.
+//! Presets: factory curves built into the plugin, and user presets saved as
+//! JSON files in `%APPDATA%\Ebb\presets`.
+//!
+//! A preset sets the curve only, not Mix, Sync or Length. File I/O happens on
+//! the GUI thread only, never on the audio thread.
+
+use std::fmt;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::curve::{Curve, Point, SegMode};
 
@@ -124,6 +135,208 @@ impl FactoryPreset {
     pub fn curve(&self) -> Curve {
         Curve::from_points(self.points)
     }
+}
+
+/// File name ending of user presets.
+pub const USER_PRESET_EXTENSION: &str = ".ebb.json";
+
+/// The format number written into user preset files.
+pub const USER_PRESET_FORMAT: u32 = 1;
+
+/// A user preset found on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserPreset {
+    /// The name stored in the file (shown in the menu).
+    pub name: String,
+    /// Where the file is.
+    pub path: PathBuf,
+}
+
+/// Why a user preset could not be read or written.
+#[derive(Debug)]
+pub enum PresetError {
+    /// The file or folder could not be read or written.
+    Io(std::io::Error),
+    /// The file is not a valid preset (bad JSON, unknown format number,
+    /// empty name).
+    Format(String),
+}
+
+impl fmt::Display for PresetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PresetError::Io(error) => {
+                write!(f, "could not read or write the preset file: {error}")
+            }
+            PresetError::Format(reason) => write!(f, "not a valid Ebb preset: {reason}"),
+        }
+    }
+}
+
+impl From<std::io::Error> for PresetError {
+    fn from(error: std::io::Error) -> Self {
+        PresetError::Io(error)
+    }
+}
+
+/// The folder for user presets: `%APPDATA%\Ebb\presets`. `None` if the
+/// system has no such folder. Does not create it.
+pub fn user_presets_dir() -> Option<PathBuf> {
+    // On Windows `config_dir` is the roaming AppData folder (%APPDATA%).
+    dirs::config_dir().map(|dir| dir.join("Ebb").join("presets"))
+}
+
+/// Every user preset in `dir`: the files ending in [`USER_PRESET_EXTENSION`],
+/// sorted by name (ignoring case). A missing folder gives an empty list, and
+/// files that cannot be read are skipped.
+pub fn list_user_presets(dir: &Path) -> Vec<UserPreset> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut presets: Vec<UserPreset> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| has_preset_extension(path))
+        .filter_map(|path| {
+            let (name, _) = load_user_preset(&path).ok()?;
+            Some(UserPreset { name, path })
+        })
+        .collect();
+    presets.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    presets
+}
+
+/// Reads a user preset file and returns its name and curve. The curve comes
+/// back normalized, so a hand-edited file still gives a valid curve.
+pub fn load_user_preset(path: &Path) -> Result<(String, Curve), PresetError> {
+    let text = fs::read_to_string(path)?;
+
+    // Check the format number first, so a file from a newer Ebb says so
+    // instead of failing on fields this version does not know.
+    let header: PresetHeader =
+        serde_json::from_str(&text).map_err(|e| PresetError::Format(e.to_string()))?;
+    if header.format != USER_PRESET_FORMAT {
+        return Err(PresetError::Format(format!(
+            "unknown format number {} (expected {USER_PRESET_FORMAT})",
+            header.format
+        )));
+    }
+
+    let file: PresetFile =
+        serde_json::from_str(&text).map_err(|e| PresetError::Format(e.to_string()))?;
+    let name = file.name.trim();
+    if name.is_empty() {
+        return Err(PresetError::Format("the preset has no name".to_string()));
+    }
+    Ok((name.to_string(), Curve::from_points(&file.points)))
+}
+
+/// Saves `curve` under `name` in `dir` (creating the folder if needed), as a
+/// file named after `name` with characters that Windows does not allow in file
+/// names replaced. A file with the same name is overwritten. Returns the
+/// file's path.
+pub fn save_user_preset(dir: &Path, name: &str, curve: &Curve) -> Result<PathBuf, PresetError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(PresetError::Format("the preset has no name".to_string()));
+    }
+
+    let file = PresetFile {
+        format: USER_PRESET_FORMAT,
+        name: name.to_string(),
+        points: curve.points.clone(),
+    };
+    let json =
+        serde_json::to_string_pretty(&file).map_err(|e| PresetError::Format(e.to_string()))?;
+
+    fs::create_dir_all(dir)?;
+    let file_name = format!("{}{USER_PRESET_EXTENSION}", safe_file_stem(name));
+    let path = dir.join(&file_name);
+
+    // Write the whole file under a temporary name, then rename it over the
+    // target, so a crash never leaves half a preset behind. The temporary
+    // name does not end in the preset extension, so listing ignores it.
+    let temp = dir.join(format!("{file_name}.{}.tmp", std::process::id()));
+    let written = write_and_sync(&temp, json.as_bytes()).and_then(|()| fs::rename(&temp, &path));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(path)
+}
+
+/// A user preset file as stored on disk.
+#[derive(Serialize, Deserialize)]
+struct PresetFile {
+    format: u32,
+    name: String,
+    points: Vec<Point>,
+}
+
+/// Just the format number of a preset file, read before the rest.
+#[derive(Deserialize)]
+struct PresetHeader {
+    format: u32,
+}
+
+/// Device names Windows reserves, whatever extension follows them.
+const RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Whether `path`'s file name ends in [`USER_PRESET_EXTENSION`], ignoring case.
+fn has_preset_extension(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.to_lowercase()
+                .ends_with(&USER_PRESET_EXTENSION.to_lowercase())
+        })
+}
+
+/// Turns a preset name into a file name (without the extension) that Windows
+/// accepts: forbidden characters become `_`, trailing dots and spaces go,
+/// reserved device names get a `_` in front, and an empty result becomes
+/// "Preset".
+fn safe_file_stem(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = replaced.trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        return "Preset".to_string();
+    }
+    // Windows treats "CON.anything" as the device too, so check the part
+    // before the first dot.
+    let base = stem.split('.').next().unwrap_or(stem).trim_end_matches(' ');
+    if RESERVED_NAMES
+        .iter()
+        .any(|reserved| base.eq_ignore_ascii_case(reserved))
+    {
+        format!("_{stem}")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Writes `bytes` to a new file at `path` and flushes it to disk.
+fn write_and_sync(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
