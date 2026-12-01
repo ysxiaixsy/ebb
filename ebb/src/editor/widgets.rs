@@ -1,6 +1,6 @@
-//! The window's controls, drawn in the Tide look: the logo, the preset box,
-//! the Host / Audio / MIDI switch, the Mix knob, the fields in the bottom bar
-//! and the settings button.
+//! The window's controls, drawn in the Tide look: the logo, the preset box
+//! and its menu, the Host / Audio / MIDI switch, the Mix knob, the fields in
+//! the bottom bar and the settings button with its panel.
 //!
 //! Each control is placed at an exact `rect` from the approved mockup.
 //! Controls that change a parameter go through the `ParamSetter`
@@ -8,15 +8,19 @@
 
 use std::f32::consts::PI;
 
+use egui::epaint::text::TextWrapping;
+use egui::style::ScrollStyle;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align2, CursorIcon, FontId, Frame, Id, Painter, Popup, Pos2, Rect, RectAlign, Response, Sense,
-    Shadow, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Align2, CornerRadius, CursorIcon, EventFilter, FontId, Frame, Id, Key, Margin,
+    Modifiers, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, ScrollArea,
+    Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use nice_plug::context::gui::ParamSetter;
 use nice_plug::prelude::{Enum, EnumParam, FloatParam, Param};
 
 use super::theme;
+use crate::presets::{FactoryPreset, UserPreset};
 
 // ---- Sizes from the mockup that the theme does not hold ----
 
@@ -90,6 +94,209 @@ const MENU_SHADOW: Shadow = Shadow {
     spread: 0,
     color: theme::MENU_SHADOW,
 };
+/// Rows never grow wider than this; longer preset names end with "…".
+const MENU_MAX_ITEM_WIDTH: f32 = 300.0;
+/// A section title row ("FACTORY", "USER") in the preset menu.
+const MENU_CAPTION_HEIGHT: f32 = 12.0;
+/// A separator row: a 1 px line in its middle.
+const MENU_SEPARATOR_HEIGHT: f32 = 7.0;
+/// Room the preset menu leaves below it, above the window's bottom edge.
+const MENU_SCREEN_MARGIN: f32 = 2.0;
+/// The preset lists never shrink below this, however small the window.
+const MENU_LIST_MIN_HEIGHT: f32 = 2.0 * MENU_ITEM_HEIGHT;
+/// "No saved presets yet": `TEXT` at 55 %.
+const MENU_DIM_TEXT: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(0x9F, 0xB3, 0xC8, 140);
+/// Selected text in the name field: `CURVE` at 35 %.
+const MENU_SELECTION: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(0x4F, 0xD1, 0xC5, 90);
+const SAVE_AS_LABEL: &str = "Save as\u{2026}";
+const OPEN_FOLDER_LABEL: &str = "Open presets folder";
+
+/// The longest preset name the Save as field accepts.
+const MAX_NAME_CHARS: usize = 40;
+/// Gap between a footer row's edges and its field or buttons.
+const NAME_ROW_INSET: f32 = 3.0;
+/// Space between the name field's border and its text.
+const NAME_FIELD_PADDING: i8 = 7;
+/// Small buttons (Save, Replace, Cancel): height, side padding, gap.
+const SMALL_BUTTON_HEIGHT: f32 = 21.0;
+const SMALL_BUTTON_PADDING: f32 = 9.0;
+const SMALL_BUTTON_GAP: f32 = 4.0;
+
+/// The settings panel's width, border included.
+const SETTINGS_PANEL_WIDTH: f32 = 180.0;
+/// Gap between a settings row's right edge and its switch or field.
+const SETTINGS_ROW_INSET: f32 = 6.0;
+/// The Smoothing row: a field with 4 px above and below.
+const SETTINGS_FIELD_ROW_HEIGHT: f32 = theme::FIELD_HEIGHT + 8.0;
+/// The Smoothing field's width (like Offset's).
+const SETTINGS_FIELD_WIDTH: f32 = 70.0;
+/// The Snap switch: track size, corner radius, gap around the knob.
+const TOGGLE_SIZE: Vec2 = Vec2::new(28.0, 16.0);
+const TOGGLE_RADIUS: u8 = 8;
+const TOGGLE_KNOB_INSET: f32 = 2.0;
+
+/// What the user picked in the preset menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PresetAction {
+    /// Load the factory preset at this index.
+    Factory(usize),
+    /// Load the user preset at this index.
+    User(usize),
+    /// Save the current curve as a user preset with this name.
+    SaveAs(String),
+    /// Open the user presets folder in Explorer.
+    OpenFolder,
+}
+
+/// The preset box in the top bar and its menu.
+///
+/// The box shows `name`, with a "*" after it when `modified`. Clicking it
+/// opens a menu: the factory presets, then the user presets (by name), then
+/// "Save as…" (which asks for a name in a text field; if a user preset already
+/// has that name, it asks before replacing it) and "Open presets folder".
+/// Returns what the user picked, on the frame they picked it.
+pub fn preset_menu(
+    ui: &mut Ui,
+    rect: Rect,
+    name: &str,
+    modified: bool,
+    factory: &[FactoryPreset],
+    user: &[UserPreset],
+) -> Option<PresetAction> {
+    let response = ui
+        .interact(rect, Id::unique("ebb-preset-box"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    // Clicks inside the menu must not close it: the name field and the
+    // Replace question need them. Picking an item closes it by hand.
+    let popup = Popup::from_toggle_button_response(&response)
+        .align(RectAlign::BOTTOM_START)
+        .align_alternatives(&[])
+        .gap(MENU_GAP)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(menu_frame());
+    let popup_id = popup.get_id();
+    let is_open = popup.is_open();
+
+    let painter = ui.painter();
+    let border = if response.hovered() || is_open {
+        theme::TEXT
+    } else {
+        theme::GRID
+    };
+    paint_field(painter, rect, border);
+    paint_preset_name(painter, rect, name, modified);
+    paint_chevron(painter, rect);
+
+    // What the menu remembers while it is open: the footer's step and the
+    // typed name.
+    let state_id = response.id.with("menu-state");
+    let action = popup
+        .show(|ui| preset_menu_contents(ui, rect.width(), name, factory, user, state_id))
+        .and_then(|inner| inner.inner);
+
+    if !Popup::is_id_open(ui.ctx(), popup_id) {
+        ui.ctx()
+            .data_mut(|data| data.remove::<PresetMenuState>(state_id));
+    }
+    action
+}
+
+/// The settings button and its small panel, which opens above it: a Snap
+/// on/off switch and the Smoothing parameter (a field like Offset).
+/// Clicking the button again, or anywhere outside the panel, closes it.
+pub fn settings(
+    ui: &mut Ui,
+    rect: Rect,
+    snap: &mut bool,
+    smooth: &FloatParam,
+    setter: &ParamSetter,
+) -> Response {
+    let response = ui
+        .interact(rect, Id::unique("ebb-settings"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    // The button sits in the bottom-right corner: the panel opens upward
+    // and ends at the button's right edge, inside the window.
+    let popup = Popup::from_toggle_button_response(&response)
+        .align(RectAlign::TOP_END)
+        .align_alternatives(&[])
+        .gap(MENU_GAP)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(menu_frame());
+    let is_open = popup.is_open();
+
+    let border = if response.hovered() || is_open {
+        theme::TEXT
+    } else {
+        theme::GRID
+    };
+    paint_gear_button(ui.painter(), rect, border);
+
+    popup.show(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let width = SETTINGS_PANEL_WIDTH - 2.0 * (MENU_PADDING + 1.0);
+
+        // Snap: the whole row toggles it.
+        let (row, row_response) =
+            ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::click());
+        let row_response = row_response.on_hover_cursor(CursorIcon::PointingHand);
+        if row_response.clicked() {
+            *snap = !*snap;
+        }
+        let painter = ui.painter();
+        let label_color = if row_response.hovered() {
+            painter.rect_filled(row, MENU_ITEM_RADIUS, theme::GRID);
+            theme::TEXT_STRONG
+        } else {
+            theme::TEXT
+        };
+        painter.text(
+            pos2(row.left() + MENU_ITEM_PADDING, row.center().y),
+            Align2::LEFT_CENTER,
+            "Snap",
+            FontId::proportional(theme::VALUE_SIZE),
+            label_color,
+        );
+        let on = ui
+            .ctx()
+            .animate_bool_responsive(row_response.id.with("switch"), *snap);
+        let track = Rect::from_min_size(
+            pos2(
+                row.right() - SETTINGS_ROW_INSET - TOGGLE_SIZE.x,
+                row.center().y - TOGGLE_SIZE.y / 2.0,
+            ),
+            TOGGLE_SIZE,
+        );
+        paint_toggle(painter, track, on);
+
+        ui.add_space(MENU_ITEM_GAP);
+
+        // Smoothing: a caption, and a field that drags like Offset.
+        let (row, _) =
+            ui.allocate_exact_size(vec2(width, SETTINGS_FIELD_ROW_HEIGHT), Sense::hover());
+        caption(
+            ui.painter(),
+            pos2(
+                row.left() + MENU_ITEM_PADDING,
+                row.center().y - CAPTION_LINE_HEIGHT / 2.0,
+            ),
+            "SMOOTHING",
+        );
+        let field = Rect::from_min_size(
+            pos2(
+                row.right() - SETTINGS_ROW_INSET - SETTINGS_FIELD_WIDTH,
+                row.center().y - theme::FIELD_HEIGHT / 2.0,
+            ),
+            vec2(SETTINGS_FIELD_WIDTH, theme::FIELD_HEIGHT),
+        );
+        float_field(ui, field, smooth, setter);
+    });
+
+    response
+}
 
 /// The 24 px "Press" mark with the lowercase "ebb" wordmark to its right.
 /// `origin` is the mark's top-left corner.
@@ -121,17 +328,6 @@ pub fn logo(painter: &Painter, origin: Pos2) {
         origin.y + (theme::MARK_SIZE - galley.size().y) / 2.0,
     );
     painter.galley(pos, galley, theme::TEXT_STRONG);
-}
-
-/// The preset box in the top bar: shows `name` with a dropdown arrow.
-/// Read-only for now; the preset menu comes in milestone M4.
-pub fn preset_box(ui: &mut Ui, rect: Rect, name: &str) -> Response {
-    let response = ui.interact(rect, Id::unique("ebb-preset-box"), Sense::click());
-    let painter = ui.painter();
-    paint_field(painter, rect, theme::GRID);
-    paint_field_text(painter, rect, name);
-    paint_chevron(painter, rect);
-    response
 }
 
 /// A segmented switch (Host | Audio | MIDI) for an enum parameter. `options`
@@ -267,14 +463,7 @@ pub fn enum_field<T: Enum + PartialEq + Copy + 'static>(
         .align(RectAlign::BOTTOM_START)
         .align_alternatives(&[RectAlign::TOP_START])
         .gap(MENU_GAP)
-        .frame(
-            Frame::new()
-                .fill(theme::PANEL)
-                .stroke(Stroke::new(1.0, theme::GRID))
-                .corner_radius(MENU_RADIUS)
-                .inner_margin(MENU_PADDING)
-                .shadow(MENU_SHADOW),
-        );
+        .frame(menu_frame());
     let is_open = popup.is_open();
 
     let painter = ui.painter();
@@ -303,25 +492,8 @@ pub fn enum_field<T: Enum + PartialEq + Copy + 'static>(
 
         let current = param.value().to_index();
         for (index, name) in T::variants().iter().enumerate() {
-            let (item, item_response) =
-                ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::click());
-            let painter = ui.painter();
-            let text_color = if item_response.hovered() {
-                painter.rect_filled(item, MENU_ITEM_RADIUS, theme::GRID);
-                theme::TEXT_STRONG
-            } else {
-                theme::TEXT
-            };
-            painter.text(
-                pos2(item.left() + MENU_ITEM_PADDING, item.center().y),
-                Align2::LEFT_CENTER,
-                name,
-                font.clone(),
-                text_color,
-            );
-            if index == current {
-                paint_check(painter, item);
-            } else if item_response.clicked() {
+            let item_response = menu_item(ui, width, name, index == current);
+            if index != current && item_response.clicked() {
                 setter.begin_set_parameter(param);
                 setter.set_parameter(param, T::from_index(index));
                 setter.end_set_parameter(param);
@@ -352,30 +524,415 @@ pub fn float_field(ui: &mut Ui, rect: Rect, param: &FloatParam, setter: &ParamSe
     response
 }
 
-/// The square settings button with a gear icon. Does nothing yet; its panel
-/// comes later.
-pub fn settings_button(ui: &mut Ui, rect: Rect) -> Response {
-    let response = ui.interact(rect, Id::unique("ebb-settings"), Sense::click());
+// ---- The preset menu ----
+
+/// Which footer the preset menu shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum PresetFooter {
+    /// "Save as…" and "Open presets folder".
+    #[default]
+    Items,
+    /// A text field for the new preset's name, in place of "Save as…".
+    Naming,
+    /// "Replace “name”?" with Replace and Cancel: a user preset already has
+    /// this (trimmed) name.
+    Confirm(String),
+}
+
+/// What the preset menu remembers from frame to frame while it is open.
+#[derive(Clone, Debug, Default)]
+struct PresetMenuState {
+    footer: PresetFooter,
+    /// The name typed in the Save as field, kept while the menu stays open.
+    draft: String,
+}
+
+/// The inside of the preset menu: the two preset lists (in a scroll area
+/// when they do not fit the window), then the Save as / folder footer.
+fn preset_menu_contents(
+    ui: &mut Ui,
+    field_width: f32,
+    current: &str,
+    factory: &[FactoryPreset],
+    user: &[UserPreset],
+    state_id: Id,
+) -> Option<PresetAction> {
+    let saved = ui
+        .ctx()
+        .data(|data| data.get_temp::<PresetMenuState>(state_id));
+    let just_opened = saved.is_none();
+    let mut state = saved.unwrap_or_default();
+    style_menu(ui);
+
+    // Escape steps back inside the footer instead of closing the menu.
+    // Consuming it here hides it from the popup, which closes on Escape.
+    if state.footer != PresetFooter::Items
+        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        state.footer = match state.footer {
+            PresetFooter::Confirm(_) => PresetFooter::Naming,
+            _ => PresetFooter::Items,
+        };
+    }
+
+    let font = FontId::proportional(theme::VALUE_SIZE);
+    let longest = factory
+        .iter()
+        .map(|preset| preset.name)
+        .chain(user.iter().map(|preset| preset.name.as_str()))
+        .chain([SAVE_AS_LABEL, OPEN_FOLDER_LABEL])
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let width = menu_item_width(field_width, longest).min(MENU_MAX_ITEM_WIDTH);
+
+    let mut action = None;
+    let confirming = matches!(state.footer, PresetFooter::Confirm(_));
+    let max_height = preset_list_max_height(
+        ui.cursor().top(),
+        ui.ctx().content_rect().bottom(),
+        preset_footer_height(confirming),
+    );
+    ScrollArea::vertical()
+        .id_salt("ebb-preset-list")
+        .max_height(max_height)
+        .show(ui, |ui| {
+            // Each list item; on the frame the menu opens, scroll to the
+            // current preset.
+            let item = |ui: &mut Ui, index: usize, label: &str| {
+                if index > 0 {
+                    ui.add_space(MENU_ITEM_GAP);
+                }
+                let checked = label == current;
+                let response = menu_item(ui, width, label, checked);
+                if checked && just_opened {
+                    ui.scroll_to_rect(response.rect, Some(Align::Center));
+                }
+                response.clicked()
+            };
+
+            menu_caption(ui, width, "FACTORY");
+            for (index, preset) in factory.iter().enumerate() {
+                if item(ui, index, preset.name) {
+                    action = Some(PresetAction::Factory(index));
+                }
+            }
+            menu_separator(ui, width);
+            menu_caption(ui, width, "USER");
+            if user.is_empty() {
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::hover());
+                ui.painter().text(
+                    pos2(row.left() + MENU_ITEM_PADDING, row.center().y),
+                    Align2::LEFT_CENTER,
+                    "No saved presets yet",
+                    font.clone(),
+                    MENU_DIM_TEXT,
+                );
+            }
+            for (index, preset) in user.iter().enumerate() {
+                if item(ui, index, &preset.name) {
+                    action = Some(PresetAction::User(index));
+                }
+            }
+        });
+    menu_separator(ui, width);
+
+    match state.footer.clone() {
+        PresetFooter::Items => {
+            if menu_item(ui, width, SAVE_AS_LABEL, false).clicked() {
+                state.footer = PresetFooter::Naming;
+                ui.ctx().request_repaint();
+            }
+        }
+        PresetFooter::Naming => {
+            let names = user.iter().map(|preset| preset.name.as_str());
+            if name_row(ui, width, state_id, &mut state.draft) {
+                match check_save_name(&state.draft, names) {
+                    SaveCheck::Empty => {}
+                    SaveCheck::New(name) => action = Some(PresetAction::SaveAs(name)),
+                    SaveCheck::Replaces(name) => state.footer = PresetFooter::Confirm(name),
+                }
+            }
+        }
+        PresetFooter::Confirm(name) => match replace_rows(ui, width, state_id, &name) {
+            Some(true) => action = Some(PresetAction::SaveAs(name)),
+            Some(false) => state.footer = PresetFooter::Naming,
+            None => {}
+        },
+    }
+    ui.add_space(MENU_ITEM_GAP);
+    if menu_item(ui, width, OPEN_FOLDER_LABEL, false).clicked() {
+        action = Some(PresetAction::OpenFolder);
+    }
+
+    if action.is_some() {
+        ui.close();
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(state_id, state));
+    action
+}
+
+/// The Save as row: a text field for the name and a Save button. The field
+/// keeps the keyboard focus while it is shown. Returns `true` when the user
+/// pressed Enter or clicked Save.
+fn name_row(ui: &mut Ui, width: f32, state_id: Id, draft: &mut String) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::hover());
+    let button_width = small_button_width(ui.painter(), "Save");
+    let button = small_button_rect(row, row.right() - NAME_ROW_INSET, button_width);
+    let field = Rect::from_min_max(
+        pos2(row.left() + NAME_ROW_INSET, button.top()),
+        pos2(button.left() - SMALL_BUTTON_GAP, button.bottom()),
+    );
+
+    let field_id = state_id.with("name-field");
+    if !ui.ctx().memory(|memory| memory.has_focus(field_id)) {
+        ui.ctx().memory_mut(|memory| memory.request_focus(field_id));
+    }
+    let text_edit = TextEdit::singleline(draft)
+        .id(field_id)
+        .hint_text("Preset name")
+        .font(FontId::proportional(theme::VALUE_SIZE))
+        .text_color(theme::TEXT_STRONG)
+        .char_limit(MAX_NAME_CHARS)
+        .align(Align2::LEFT_CENTER)
+        .min_size(field.size())
+        .desired_width(field.width())
+        // Escape is ours (it leaves the field), not egui's (which would
+        // drop the focus and close the menu).
+        .event_filter(EventFilter {
+            escape: true,
+            ..EventFilter::default()
+        })
+        .frame(
+            Frame::new()
+                .fill(theme::BG)
+                .stroke(Stroke::new(1.0, theme::GRID))
+                .corner_radius(MENU_ITEM_RADIUS)
+                .inner_margin(Margin::symmetric(NAME_FIELD_PADDING, 0)),
+        );
+    let field_response = ui.put(field, text_edit);
+    let entered = field_response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+
+    let saved = small_button(ui, button, state_id.with("save"), "Save", true).clicked();
+    entered || saved
+}
+
+/// "Replace “name”?" with Replace and Cancel under it. Returns `Some(true)`
+/// for Replace, `Some(false)` for Cancel.
+fn replace_rows(ui: &mut Ui, width: f32, state_id: Id, name: &str) -> Option<bool> {
+    let (row, _) = ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::hover());
+    paint_elided(
+        ui.painter(),
+        pos2(row.left() + MENU_ITEM_PADDING, row.center().y),
+        &format!("Replace \u{201C}{name}\u{201D}?"),
+        theme::TEXT_STRONG,
+        width - 2.0 * MENU_ITEM_PADDING,
+    );
+
+    ui.add_space(MENU_ITEM_GAP);
+    let (row, _) = ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::hover());
+    let cancel_width = small_button_width(ui.painter(), "Cancel");
+    let replace_width = small_button_width(ui.painter(), "Replace");
+    let cancel = small_button_rect(row, row.right() - NAME_ROW_INSET, cancel_width);
+    let replace = small_button_rect(row, cancel.left() - SMALL_BUTTON_GAP, replace_width);
+    if small_button(ui, replace, state_id.with("replace"), "Replace", true).clicked() {
+        Some(true)
+    } else if small_button(ui, cancel, state_id.with("cancel"), "Cancel", false).clicked() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+// ---- Shared drawing ----
+
+/// The look of every popup: the mockup's `.menu`.
+fn menu_frame() -> Frame {
+    Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::GRID))
+        .corner_radius(MENU_RADIUS)
+        .inner_margin(MENU_PADDING)
+        .shadow(MENU_SHADOW)
+}
+
+/// Spacing, scroll bar and text cursor colours for a menu's contents.
+fn style_menu(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    ui.spacing_mut().scroll = ScrollStyle::thin();
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = theme::PANEL;
+    visuals.widgets.inactive.bg_fill = theme::GRID;
+    visuals.widgets.hovered.bg_fill = theme::TEXT;
+    visuals.widgets.active.bg_fill = theme::TEXT;
+    visuals.text_cursor.stroke.color = theme::CURVE;
+    visuals.selection.bg_fill = MENU_SELECTION;
+}
+
+/// One clickable row of a popup list, with a check mark when `checked`.
+fn menu_item(ui: &mut Ui, width: f32, label: &str, checked: bool) -> Response {
+    let (item, response) = ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::click());
     let painter = ui.painter();
+    let text_color = if response.hovered() {
+        painter.rect_filled(item, MENU_ITEM_RADIUS, theme::GRID);
+        theme::TEXT_STRONG
+    } else {
+        theme::TEXT
+    };
+    paint_elided(
+        painter,
+        pos2(item.left() + MENU_ITEM_PADDING, item.center().y),
+        label,
+        text_color,
+        width - 3.0 * MENU_ITEM_PADDING - MENU_CHECK_SIZE,
+    );
+    if checked {
+        paint_check(painter, item);
+    }
+    response
+}
+
+/// A small caps section title in a menu ("FACTORY", "USER").
+fn menu_caption(ui: &mut Ui, width: f32, text: &str) {
+    let (row, _) = ui.allocate_exact_size(vec2(width, MENU_CAPTION_HEIGHT), Sense::hover());
+    caption(
+        ui.painter(),
+        pos2(
+            row.left() + MENU_ITEM_PADDING,
+            row.center().y - CAPTION_LINE_HEIGHT / 2.0,
+        ),
+        text,
+    );
+}
+
+/// A thin line between two parts of a menu.
+fn menu_separator(ui: &mut Ui, width: f32) {
+    let (row, _) = ui.allocate_exact_size(vec2(width, MENU_SEPARATOR_HEIGHT), Sense::hover());
+    ui.painter()
+        .hline(row.x_range(), row.center().y, Stroke::new(1.0, theme::GRID));
+}
+
+/// A small text button inside a menu. `primary` fills it with `CURVE`.
+fn small_button(ui: &Ui, rect: Rect, id: Id, label: &str, primary: bool) -> Response {
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    let text_color = if primary {
+        let fill = if hovered {
+            theme::CURVE.lerp_to_gamma(theme::TEXT_STRONG, 0.25)
+        } else {
+            theme::CURVE
+        };
+        painter.rect_filled(rect, MENU_ITEM_RADIUS, fill);
+        theme::BG
+    } else {
+        let fill = if hovered { theme::GRID } else { theme::BG };
+        painter.rect(
+            rect,
+            MENU_ITEM_RADIUS,
+            fill,
+            Stroke::new(1.0, theme::GRID),
+            StrokeKind::Inside,
+        );
+        theme::TEXT_STRONG
+    };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(theme::SEGMENT_SIZE),
+        text_color,
+    );
+    response
+}
+
+/// A small button's width: its label plus padding on both sides.
+fn small_button_width(painter: &Painter, label: &str) -> f32 {
+    let galley = painter.layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(theme::SEGMENT_SIZE),
+        theme::TEXT,
+    );
+    galley.size().x + 2.0 * SMALL_BUTTON_PADDING
+}
+
+/// A small button's rectangle in `row`, ending at `right`, centred
+/// vertically.
+fn small_button_rect(row: Rect, right: f32, width: f32) -> Rect {
+    Rect::from_min_max(
+        pos2(right - width, row.center().y - SMALL_BUTTON_HEIGHT / 2.0),
+        pos2(right, row.center().y + SMALL_BUTTON_HEIGHT / 2.0),
+    )
+}
+
+/// The preset box's text: the name in `TEXT_STRONG`, cut short with "…" if
+/// it would run into the chevron, then " *" in `TEXT` when it is modified.
+fn paint_preset_name(painter: &Painter, rect: Rect, name: &str, modified: bool) {
+    let font = FontId::proportional(theme::VALUE_SIZE);
+    let star = modified.then(|| painter.layout_no_wrap(" *".to_owned(), font, theme::TEXT));
+    let star_width = star.as_ref().map_or(0.0, |star| star.size().x);
+    let room = rect.width() - 2.0 * FIELD_TEXT_INSET - CHEVRON_SIZE - star_width;
+    let left = pos2(rect.left() + FIELD_TEXT_INSET, rect.center().y);
+    let name_width = paint_elided(painter, left, name, theme::TEXT_STRONG, room);
+    if let Some(star) = star {
+        let pos = pos2(left.x + name_width, left.y - star.size().y / 2.0);
+        painter.galley(pos, star, theme::TEXT);
+    }
+}
+
+/// One line of `VALUE_SIZE` text starting at `left` (vertically centred on
+/// it), cut short with "…" past `max_width`. Returns the width painted.
+fn paint_elided(
+    painter: &Painter,
+    left: Pos2,
+    text: &str,
+    color: egui::Color32,
+    max_width: f32,
+) -> f32 {
+    let mut job = LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat::simple(FontId::proportional(theme::VALUE_SIZE), color),
+    );
+    job.wrap = TextWrapping::truncate_at_width(max_width.max(0.0));
+    let galley = painter.layout_job(job);
+    let width = galley.size().x;
+    painter.galley(pos2(left.x, left.y - galley.size().y / 2.0), galley, color);
+    width
+}
+
+/// The square settings button with the gear icon and a 1 px `border`.
+fn paint_gear_button(painter: &Painter, rect: Rect, border: egui::Color32) {
     painter.rect(
         rect,
         SETTINGS_RADIUS,
         theme::BG,
-        Stroke::new(1.0, theme::GRID),
+        Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     let origin = rect.center() - Vec2::splat(GEAR_SIZE / 2.0);
     let stroke = Stroke::new(GEAR_STROKE, theme::TEXT);
     painter.add(Shape::closed_line(gear_outline(origin), stroke));
-    painter.circle_stroke(
-        rect.center(),
-        GEAR_HUB_RADIUS,
-        Stroke::new(GEAR_STROKE, theme::TEXT),
-    );
-    response
+    painter.circle_stroke(rect.center(), GEAR_HUB_RADIUS, stroke);
 }
 
-// ---- Shared drawing ----
+/// An on/off switch in `track`. `on` runs from 0 (off) to 1 (on) while it
+/// animates.
+fn paint_toggle(painter: &Painter, track: Rect, on: f32) {
+    let fill = theme::GRID.lerp_to_gamma(theme::CURVE, on);
+    painter.rect_filled(track, CornerRadius::same(TOGGLE_RADIUS), fill);
+    painter.circle_filled(
+        toggle_knob_center(track, on),
+        track.height() / 2.0 - TOGGLE_KNOB_INSET,
+        theme::HANDLE,
+    );
+}
 
 /// The field look: `BG` fill and a 1 px border inside `rect`.
 fn paint_field(painter: &Painter, rect: Rect, border: egui::Color32) {
@@ -544,6 +1101,66 @@ fn menu_item_width(field_width: f32, longest_label: f32) -> f32 {
     let inside = field_width - 2.0 * (MENU_PADDING + 1.0);
     let needed = longest_label + MENU_CHECK_SIZE + 3.0 * MENU_ITEM_PADDING;
     inside.max(needed)
+}
+
+/// What happens to a name typed in the Save as field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SaveCheck {
+    /// Nothing but spaces: nothing to save.
+    Empty,
+    /// A new name (trimmed): save it.
+    New(String),
+    /// A user preset already has this name (ignoring case): ask first.
+    Replaces(String),
+}
+
+/// Trims a typed preset name and checks it against the user presets'
+/// `existing` names.
+fn check_save_name<'a>(typed: &str, existing: impl IntoIterator<Item = &'a str>) -> SaveCheck {
+    let name = typed.trim();
+    if name.is_empty() {
+        SaveCheck::Empty
+    } else if name_taken(name, existing) {
+        SaveCheck::Replaces(name.to_owned())
+    } else {
+        SaveCheck::New(name.to_owned())
+    }
+}
+
+/// Whether one of `existing` is `name`, ignoring case and surrounding
+/// spaces (Windows file names ignore case too).
+fn name_taken<'a>(name: &str, existing: impl IntoIterator<Item = &'a str>) -> bool {
+    let name = name.trim().to_lowercase();
+    existing
+        .into_iter()
+        .any(|other| other.trim().to_lowercase() == name)
+}
+
+/// The height of the preset menu's footer below the lists: a separator,
+/// then "Save as…" (or the name field) and "Open presets folder". The
+/// Replace question adds a row.
+fn preset_footer_height(confirming: bool) -> f32 {
+    let rows: f32 = if confirming { 3.0 } else { 2.0 };
+    MENU_SEPARATOR_HEIGHT + rows * MENU_ITEM_HEIGHT + (rows - 1.0) * MENU_ITEM_GAP
+}
+
+/// How tall the preset lists may grow before they scroll, so that the whole
+/// menu ends above the window's bottom edge. `list_top` is where the lists
+/// start; the footer and the menu's padding and border follow them.
+fn preset_list_max_height(list_top: f32, window_bottom: f32, footer_height: f32) -> f32 {
+    let below = footer_height + MENU_PADDING + 1.0 + MENU_SCREEN_MARGIN;
+    (window_bottom - list_top - below).max(MENU_LIST_MIN_HEIGHT)
+}
+
+/// The centre of the Snap switch's knob: at the left end when `on` is 0, at
+/// the right end when it is 1.
+fn toggle_knob_center(track: Rect, on: f32) -> Pos2 {
+    let radius = track.height() / 2.0;
+    let x = egui::lerp(
+        track.left() + radius..=track.right() - radius,
+        on.clamp(0.0, 1.0),
+    );
+    pos2(x, track.center().y)
 }
 
 /// The corners of a rounded rectangle as a convex outline.
@@ -814,5 +1431,112 @@ mod tests {
         assert_eq!(cubic_point(p0, p1, p2, p3, 1.0), p3);
         let mid = cubic_point(p0, p1, p2, p3, 0.5);
         assert!(close(mid.x, 0.5) && close(mid.y, 0.75));
+    }
+
+    #[test]
+    fn a_typed_name_is_trimmed_before_saving() {
+        let none: [&str; 0] = [];
+        assert_eq!(
+            check_save_name("  Big Pump \t", none),
+            SaveCheck::New("Big Pump".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_blank_name_saves_nothing() {
+        assert_eq!(check_save_name("", ["Mine"]), SaveCheck::Empty);
+        assert_eq!(check_save_name("   ", ["Mine"]), SaveCheck::Empty);
+    }
+
+    #[test]
+    fn an_existing_name_asks_before_replacing_whatever_its_case() {
+        let existing = ["Big Pump", "Slow"];
+        assert_eq!(
+            check_save_name(" big PUMP ", existing),
+            SaveCheck::Replaces("big PUMP".to_owned())
+        );
+        assert_eq!(
+            check_save_name("Big Pump 2", existing),
+            SaveCheck::New("Big Pump 2".to_owned())
+        );
+    }
+
+    #[test]
+    fn names_match_ignoring_case_and_outer_spaces() {
+        assert!(name_taken("ÉTÉ", ["été"]));
+        assert!(name_taken("slow", ["Fast", " Slow "]));
+        assert!(!name_taken("Slo", ["Slow"]));
+        let none: [&str; 0] = [];
+        assert!(!name_taken("Slow", none));
+    }
+
+    /// The preset lists' height, laid out as `preset_menu_contents` does:
+    /// two captions, the rows 2 px apart, a separator, and one dim line when
+    /// there are no user presets.
+    fn preset_list_height(factory: usize, user: usize) -> f32 {
+        let rows =
+            |n: usize| n as f32 * MENU_ITEM_HEIGHT + n.saturating_sub(1) as f32 * MENU_ITEM_GAP;
+        2.0 * MENU_CAPTION_HEIGHT + rows(factory) + MENU_SEPARATOR_HEIGHT + rows(user.max(1))
+    }
+
+    /// Where the preset lists start in the window: under the preset box
+    /// (top bar y 6.5), the gap, and the menu's border and padding.
+    const LIST_TOP: f32 = 6.5 + theme::FIELD_HEIGHT + MENU_GAP + 1.0 + MENU_PADDING;
+
+    #[test]
+    fn the_preset_menu_fits_the_window_without_scrolling_at_first() {
+        let factory = crate::presets::FACTORY_PRESETS.len();
+        let max =
+            preset_list_max_height(LIST_TOP, theme::WINDOW_HEIGHT, preset_footer_height(false));
+        assert!(preset_list_height(factory, 0) <= max);
+        assert!(preset_list_height(factory, 1) <= max);
+    }
+
+    #[test]
+    fn many_user_presets_scroll_and_the_menu_still_fits() {
+        let factory = crate::presets::FACTORY_PRESETS.len();
+        for confirming in [false, true] {
+            let footer = preset_footer_height(confirming);
+            let max = preset_list_max_height(LIST_TOP, theme::WINDOW_HEIGHT, footer);
+            assert!(preset_list_height(factory, 30) > max);
+            let bottom = LIST_TOP + max + footer + MENU_PADDING + 1.0;
+            assert!(bottom <= theme::WINDOW_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn the_replace_question_adds_one_row_to_the_footer() {
+        let added = preset_footer_height(true) - preset_footer_height(false);
+        assert!(close(added, MENU_ITEM_HEIGHT + MENU_ITEM_GAP));
+    }
+
+    #[test]
+    fn the_preset_lists_keep_two_rows_in_a_tiny_window() {
+        assert_eq!(
+            preset_list_max_height(LIST_TOP, 100.0, preset_footer_height(false)),
+            MENU_LIST_MIN_HEIGHT
+        );
+    }
+
+    #[test]
+    fn the_snap_knob_slides_from_left_to_right() {
+        let track = Rect::from_min_size(pos2(100.0, 20.0), TOGGLE_SIZE);
+        assert_eq!(toggle_knob_center(track, 0.0), pos2(108.0, 28.0));
+        assert_eq!(toggle_knob_center(track, 1.0), pos2(120.0, 28.0));
+        assert_eq!(toggle_knob_center(track, 0.5), pos2(114.0, 28.0));
+        // Overshooting animations stay on the track.
+        assert_eq!(toggle_knob_center(track, 1.5), pos2(120.0, 28.0));
+    }
+
+    #[test]
+    fn the_settings_panel_opens_inside_the_window() {
+        // The button's top-left corner is at (596, 21.5) in the bottom bar.
+        let button_top = theme::WINDOW_HEIGHT - theme::BOTTOM_BAR_HEIGHT + 21.5;
+        let button_right = 596.0 + 30.0;
+        let content = MENU_ITEM_HEIGHT + MENU_ITEM_GAP + SETTINGS_FIELD_ROW_HEIGHT;
+        let panel_height = content + 2.0 * (MENU_PADDING + 1.0);
+        assert!(button_top - MENU_GAP - panel_height >= 0.0);
+        assert!(button_right - SETTINGS_PANEL_WIDTH >= 0.0);
+        assert!(button_right <= theme::WINDOW_WIDTH);
     }
 }
