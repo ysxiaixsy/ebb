@@ -1,33 +1,25 @@
 //! Ebb: a sidechain ducking plugin where you draw the pump curve.
 
-use nice_plug::editor::dpi::LogicalSize;
-use nice_plug::midi::{Channel, Key};
 use nice_plug::prelude::*;
 use nice_plug_egui::{
     EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 mod clock;
 mod curve;
+mod editor;
 mod params;
 mod presets;
-mod probe;
 mod smoother;
 
 use clock::{HostClock, HostTransport};
 use curve::{CurveSnapshot, MAX_POINTS, Point};
+use editor::EbbEditor;
 use params::EbbParams;
 use presets::FACTORY_PRESETS;
-use probe::{ProbeEditor, ProbeState};
 use smoother::OnePole;
-
-/// Size of the temporary probe window.
-const PROBE_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(360.0, 240.0);
-
-/// How long the probe's peak meter takes to fall by 12 dB in silence.
-const PEAK_DECAY_MS: f32 = 300.0;
 
 /// Work the audio thread hands to FL Studio's main thread, because it needs a
 /// lock or new memory, which the audio thread must never use.
@@ -70,11 +62,9 @@ pub struct Ebb {
     /// Lets the audio thread ask the GUI to redraw. Safe to call from
     /// `process()`: it only sets an atomic flag.
     repaint_notifier: RepaintNotifier,
-
-    probe: Arc<ProbeState>,
-    /// Per-sample factor for the probe's peak decay. Depends on the sample
-    /// rate, so it is set in `activate()`.
-    peak_decay_per_sample: f32,
+    /// The position in the cycle at the end of the last block (0 to 1, as
+    /// `f32` bits), for the window's playhead.
+    playhead: Arc<AtomicU32>,
 }
 
 impl Default for Ebb {
@@ -87,10 +77,9 @@ impl Default for Ebb {
             clock: HostClock::default(),
             curve: CurveSnapshot::new(),
             gain_smoother: OnePole::new(1.0),
-            editor_state: EguiEditorState::from_size(PROBE_WINDOW_SIZE, 1.0),
+            editor_state: EguiEditorState::from_size(editor::WINDOW_SIZE, 1.0),
             repaint_notifier: RepaintNotifier::new(),
-            probe: Arc::new(ProbeState::default()),
-            peak_decay_per_sample: 1.0,
+            playhead: Arc::new(AtomicU32::new(f32::NAN.to_bits())),
         }
     }
 }
@@ -131,7 +120,7 @@ impl Plugin for Ebb {
     const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
-    type Editor = EguiEditor<ProbeEditor>;
+    type Editor = EguiEditor<EbbEditor>;
     type SysExMessage = ();
     type BackgroundTask = EbbTask;
 
@@ -163,7 +152,7 @@ impl Plugin for Ebb {
             self.editor_state.clone(),
             self.repaint_notifier.clone(),
             EguiNiceSettings::new(),
-            ProbeEditor::new(self.probe.clone()),
+            EbbEditor::new(self.params.clone(), self.playhead.clone()),
         )
     }
 
@@ -174,10 +163,6 @@ impl Plugin for Ebb {
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
-
-        // 0.25 is -12 dB. Spread that drop over PEAK_DECAY_MS worth of samples.
-        let decay_samples = buffer_config.sample_rate * PEAK_DECAY_MS / 1000.0;
-        self.peak_decay_per_sample = 0.25f32.powf(decay_samples.recip());
         true
     }
 
@@ -189,7 +174,7 @@ impl Plugin for Ebb {
     fn process(
         &mut self,
         buffer: &mut Buffer,
-        aux: &mut AuxiliaryBuffers,
+        _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         // Pick up a changed curve (an edit, a preset, or FL restoring a
@@ -236,8 +221,9 @@ impl Plugin for Ebb {
         self.gain_smoother
             .set_time(self.params.smooth.value(), self.sample_rate);
 
+        let mut phase = f32::NAN;
         for (n, channel_samples) in buffer.iter_samples().enumerate() {
-            let phase = position.phase(n, cycle_beats, offset);
+            phase = position.phase(n, cycle_beats, offset);
             // Mix blends between no duck (gain 1) and the full curve.
             let target = 1.0 - mix * (1.0 - self.curve.gain(phase));
             let gain = self.gain_smoother.next(target);
@@ -247,62 +233,16 @@ impl Plugin for Ebb {
             }
         }
 
-        self.update_probe(aux, context);
-
-        ProcessStatus::Normal
-    }
-}
-
-impl Ebb {
-    /// Records what reached the plugin this block, for the probe window.
-    /// Real-time safe: only loops and atomic stores.
-    fn update_probe(&mut self, aux: &AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) {
-        let probe = &self.probe;
-
-        // Sidechain: peak level over this block, held with a slow decay so the
-        // meter is readable.
-        match aux.inputs.first() {
-            Some(sidechain) => {
-                let mut block_peak = 0.0f32;
-                for channel in sidechain.as_slice_immutable() {
-                    for sample in channel.iter() {
-                        block_peak = block_peak.max(sample.abs());
-                    }
-                }
-                let num_samples = sidechain.samples() as i32;
-                let old_peak = f32::from_bits(probe.aux_peak.load(Ordering::Relaxed));
-                let decayed = old_peak * self.peak_decay_per_sample.powi(num_samples);
-                let new_peak = block_peak.max(decayed);
-
-                probe.aux_peak.store(new_peak.to_bits(), Ordering::Relaxed);
-                probe
-                    .aux_channels
-                    .store(sidechain.channels() as u32, Ordering::Relaxed);
-            }
-            None => {
-                probe.aux_peak.store(0.0f32.to_bits(), Ordering::Relaxed);
-                probe.aux_channels.store(0, Ordering::Relaxed);
-            }
+        // Show where the cycle is in the window. An empty block leaves the
+        // last value in place.
+        if !phase.is_nan() {
+            self.playhead.store(phase.to_bits(), Ordering::Relaxed);
         }
-
-        // MIDI: count note-ons and remember the last one.
-        while let Some(event) = context.next_event() {
-            if let NoteEvent::NoteOn { channel, key, .. } = event {
-                probe.note_ons.fetch_add(1, Ordering::Relaxed);
-                if let Key::Number(k) = key {
-                    probe.last_note.store(u32::from(k), Ordering::Relaxed);
-                }
-                if let Channel::Number(c) = channel {
-                    probe.last_channel.store(u32::from(c), Ordering::Relaxed);
-                }
-            }
-        }
-
-        probe.blocks.fetch_add(1, Ordering::Relaxed);
-
         if self.editor_state.is_open() {
             self.repaint_notifier.request_repaint();
         }
+
+        ProcessStatus::Normal
     }
 }
 

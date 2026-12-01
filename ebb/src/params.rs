@@ -18,6 +18,12 @@ pub struct EbbParams {
     #[id = "mix"]
     pub mix: FloatParam,
 
+    /// What restarts the cycle: the host's song position, a hit on the
+    /// sidechain, or a MIDI note. Only host sync exists so far; the other two
+    /// modes behave like host sync until their triggers are built.
+    #[id = "mode"]
+    pub mode: EnumParam<SyncMode>,
+
     /// How long one pump cycle lasts, in note values.
     #[id = "length"]
     pub length: EnumParam<Length>,
@@ -40,6 +46,18 @@ pub struct EbbParams {
     /// The pump curve. Saved with the project but not automatable.
     #[persist = "curve"]
     pub curve: SharedCurve,
+}
+
+/// What restarts the pump cycle. Fixed `id`s, like [`Length`].
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    #[id = "host"]
+    Host,
+    #[id = "audio"]
+    Audio,
+    #[id = "midi"]
+    #[name = "MIDI"]
+    Midi,
 }
 
 /// Cycle lengths as note values. 1/4 is one beat.
@@ -95,6 +113,8 @@ impl Default for EbbParams {
                 .with_value_to_string(formatters::v2s_f32_percentage(0))
                 .with_string_to_value(formatters::s2v_f32_percentage()),
 
+            mode: EnumParam::new("Sync", SyncMode::Host),
+
             length: EnumParam::new("Length", Length::Quarter),
 
             // Stored as -0.5..=0.5 of the cycle and shown as -50..50 %.
@@ -107,7 +127,7 @@ impl Default for EbbParams {
                 },
             )
             .with_unit("%")
-            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_value_to_string(Arc::new(offset_to_string))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
             smooth: FloatParam::new("Smoothing", 0.5, FloatRange::Linear { min: 0.0, max: 5.0 })
@@ -140,6 +160,13 @@ impl Default for EbbParams {
             curve: SharedCurve::new(FACTORY_PRESETS[0].curve()),
         }
     }
+}
+
+/// Shows the offset as a whole percentage. A value just below zero rounds to
+/// -0, and adding 0.0 turns that into 0, so it never reads "-0".
+fn offset_to_string(value: f32) -> String {
+    let percent = (value * 100.0).round() + 0.0;
+    format!("{percent:.0}")
 }
 
 /// The curve, shared between the audio thread and everything that changes it
@@ -255,6 +282,16 @@ mod tests {
         // Typed names are matched without caring about case or spaces.
         let gate = params.preset.string_to_normalized_value("  gate ");
         assert_eq!(gate.map(|n| params.preset.preview_plain(n)), Some(4));
+    }
+
+    #[test]
+    fn offset_reads_as_a_whole_percentage_and_never_minus_zero() {
+        assert_eq!(offset_to_string(0.0), "0");
+        assert_eq!(offset_to_string(-0.003), "0");
+        assert_eq!(offset_to_string(-0.0), "0");
+        assert_eq!(offset_to_string(0.25), "25");
+        assert_eq!(offset_to_string(-0.5), "-50");
+        assert_eq!(offset_to_string(0.126), "13");
     }
 
     #[test]

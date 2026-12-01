@@ -1,0 +1,818 @@
+//! The window's controls, drawn in the Tide look: the logo, the preset box,
+//! the Host / Audio / MIDI switch, the Mix knob, the fields in the bottom bar
+//! and the settings button.
+//!
+//! Each control is placed at an exact `rect` from the approved mockup.
+//! Controls that change a parameter go through the `ParamSetter`
+//! (begin → set → end), so the host records one undoable gesture.
+
+use std::f32::consts::PI;
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
+    Align2, CursorIcon, FontId, Frame, Id, Painter, Popup, Pos2, Rect, RectAlign, Response, Sense,
+    Shadow, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+use nice_plug::context::gui::ParamSetter;
+use nice_plug::prelude::{Enum, EnumParam, FloatParam, Param};
+
+use super::theme;
+
+// ---- Sizes from the mockup that the theme does not hold ----
+
+/// Gap between the logo mark and the "ebb" wordmark (mockup `.brand` gap).
+const WORDMARK_GAP: f32 = 8.0;
+/// The wordmark's letter spacing (mockup `.wordmark`).
+const WORDMARK_LETTER_SPACING: f32 = -0.57;
+/// Captions' letter spacing (mockup `.ctl-label`).
+const CAPTION_LETTER_SPACING: f32 = 0.9;
+/// Captions' line box height (mockup `.ctl-label` line-height).
+const CAPTION_LINE_HEIGHT: f32 = 11.0;
+
+/// Fields: 1 px border plus 10 px padding before the text (mockup `.field`).
+const FIELD_TEXT_INSET: f32 = 11.0;
+/// The dropdown chevron's box (mockup: 10 x 10 SVG).
+const CHEVRON_SIZE: f32 = 10.0;
+/// The chevron's stroke width (mockup SVG `stroke-width`).
+const CHEVRON_STROKE: f32 = 1.5;
+
+/// Corner radius of the Sync switch (mockup `.sync`).
+const SWITCH_RADIUS: u8 = 7;
+/// Corner radius of one segment (mockup `.seg`).
+const SEGMENT_RADIUS: u8 = 5;
+/// Border plus padding around the segments: 1 px + 2 px (mockup `.sync`).
+const SWITCH_INSET: f32 = 3.0;
+/// Gap between two segments (mockup `.sync` gap).
+const SEGMENT_GAP: f32 = 2.0;
+/// Segment widths for Host / Audio / MIDI (mockup `.seg` inline widths).
+const SEGMENT_WIDTHS: [f32; 3] = [50.0, 56.0, 48.0];
+
+/// Thickness of the knob's ring: outer radius 28, inner 24.08 (mockup SVG).
+const KNOB_RING_WIDTH: f32 = 3.92;
+/// Radius of the knob's face (mockup SVG `<circle r="19.5">`).
+const KNOB_FACE_RADIUS: f32 = 19.5;
+/// The ring's sweep, from 7:30 to 4:30 clockwise (mockup SVG arcs).
+const KNOB_SWEEP: f32 = 1.5 * PI;
+/// One arc point per this many radians, so the ring looks smooth.
+const ARC_STEP: f32 = 3.0 * PI / 180.0;
+
+/// Dragging this many pixels moves a control across its whole range.
+const DRAG_PIXELS_FULL_RANGE: f32 = 200.0;
+/// Shift-drag moves at this fraction of the normal speed.
+const FINE_DRAG_FACTOR: f32 = 0.1;
+
+/// The settings button's corner radius (mockup `.settings`).
+const SETTINGS_RADIUS: u8 = 7;
+/// The gear icon's box and stroke width (mockup settings SVG).
+const GEAR_SIZE: f32 = 16.0;
+const GEAR_STROKE: f32 = 1.33333;
+/// The gear's hub: a circle at the icon's centre (mockup settings SVG).
+const GEAR_HUB_RADIUS: f32 = 2.0;
+/// Points per Bézier curve when flattening the gear outline.
+const BEZIER_STEPS: usize = 6;
+
+/// Popup list: corner radius, 4 px padding, 27 px rows 2 px apart, 10 px
+/// text padding (mockup `.menu` and `.menu .item`).
+const MENU_RADIUS: u8 = 8;
+const MENU_PADDING: f32 = 4.0;
+const MENU_ITEM_HEIGHT: f32 = 27.0;
+const MENU_ITEM_GAP: f32 = 2.0;
+const MENU_ITEM_RADIUS: u8 = 5;
+const MENU_ITEM_PADDING: f32 = 10.0;
+/// Gap between a field and its popup list.
+const MENU_GAP: f32 = 4.0;
+/// Room for the check mark after an item's label (mockup `.menu .check`).
+const MENU_CHECK_SIZE: f32 = 8.0;
+/// The menu's shadow: `0 6px 16px` (mockup `.menu` box-shadow).
+const MENU_SHADOW: Shadow = Shadow {
+    offset: [0, 6],
+    blur: 16,
+    spread: 0,
+    color: theme::MENU_SHADOW,
+};
+
+/// The 24 px "Press" mark with the lowercase "ebb" wordmark to its right.
+/// `origin` is the mark's top-left corner.
+pub fn logo(painter: &Painter, origin: Pos2) {
+    // The mark sits on a 12-unit grid.
+    let u = theme::MARK_SIZE / 12.0;
+    let at = |x: f32, y: f32| origin + vec2(x * u, y * u);
+
+    // The cup: a rounded rectangle. Drawn as a polygon because egui rounds
+    // corner radii to whole pixels and this one is 1.5 px.
+    let cup = Rect::from_min_max(at(1.5, 5.25), at(10.5, 9.75));
+    painter.add(Shape::convex_polygon(
+        rounded_rect_points(cup, 0.75 * u),
+        theme::CURVE,
+        Stroke::NONE,
+    ));
+    // The dent, cut into the cup in the bar's colour, then the kick in it.
+    painter.circle_filled(at(6.0, 5.25), 3.75 * u, theme::PANEL);
+    painter.circle_filled(at(6.0, 5.25), 3.0 * u, theme::ACCENT);
+
+    let galley = painter.layout_job(spaced_text(
+        "ebb",
+        FontId::proportional(theme::WORDMARK_SIZE),
+        theme::TEXT_STRONG,
+        WORDMARK_LETTER_SPACING,
+    ));
+    let pos = pos2(
+        origin.x + theme::MARK_SIZE + WORDMARK_GAP,
+        origin.y + (theme::MARK_SIZE - galley.size().y) / 2.0,
+    );
+    painter.galley(pos, galley, theme::TEXT_STRONG);
+}
+
+/// The preset box in the top bar: shows `name` with a dropdown arrow.
+/// Read-only for now; the preset menu comes in milestone M4.
+pub fn preset_box(ui: &mut Ui, rect: Rect, name: &str) -> Response {
+    let response = ui.interact(rect, Id::unique("ebb-preset-box"), Sense::click());
+    let painter = ui.painter();
+    paint_field(painter, rect, theme::GRID);
+    paint_field_text(painter, rect, name);
+    paint_chevron(painter, rect);
+    response
+}
+
+/// A segmented switch (Host | Audio | MIDI) for an enum parameter. `options`
+/// lists each value with its label, left to right.
+pub fn segmented<T: Enum + PartialEq + Copy + 'static>(
+    ui: &mut Ui,
+    rect: Rect,
+    param: &EnumParam<T>,
+    setter: &ParamSetter,
+    options: &[(T, &str)],
+) -> Response {
+    let id = Id::unique(("ebb-segmented", param.name()));
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    let inner = rect.shrink(SWITCH_INSET);
+    let widths = segment_widths(options.len(), inner.width());
+    let index_at = |pos: Pos2| segment_at(pos.x - inner.left(), &widths, SEGMENT_GAP);
+
+    if response.clicked()
+        && let Some(&(value, _)) = response
+            .interact_pointer_pos()
+            .and_then(index_at)
+            .and_then(|index| options.get(index))
+        && value != param.value()
+    {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, value);
+        setter.end_set_parameter(param);
+    }
+
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        SWITCH_RADIUS,
+        theme::BG,
+        Stroke::new(1.0, theme::GRID),
+        StrokeKind::Inside,
+    );
+    let hovered = response.hover_pos().and_then(index_at);
+    let current = param.value();
+    let mut left = inner.left();
+    for (index, (&(value, label), &width)) in options.iter().zip(&widths).enumerate() {
+        let segment = Rect::from_min_size(pos2(left, inner.top()), vec2(width, inner.height()));
+        left += width + SEGMENT_GAP;
+
+        let text_color = if value == current {
+            painter.rect_filled(segment, SEGMENT_RADIUS, theme::CURVE);
+            theme::BG
+        } else {
+            if hovered == Some(index) {
+                painter.rect_filled(segment, SEGMENT_RADIUS, theme::GRID);
+            }
+            theme::TEXT
+        };
+        painter.text(
+            segment.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(theme::SEGMENT_SIZE),
+            text_color,
+        );
+    }
+
+    response
+}
+
+/// The Mix knob: a 56 px arc showing the value as a percentage in the middle.
+pub fn mix_knob(ui: &mut Ui, rect: Rect, param: &FloatParam, setter: &ParamSetter) -> Response {
+    let id = Id::unique(("ebb-knob", param.name()));
+    let mut response = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::ResizeVertical);
+    drag_float(ui, &mut response, param, setter);
+
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = rect.width().min(rect.height()) / 2.0 - KNOB_RING_WIDTH / 2.0;
+    let ring = |to: f32, color: egui::Color32| {
+        let points = arc_points(center, radius, knob_angle(0.0), to);
+        painter.add(Shape::line(points, Stroke::new(KNOB_RING_WIDTH, color)));
+    };
+    ring(knob_angle(1.0), theme::GRID);
+    let value = param.modulated_normalized_value();
+    if value > 0.0 {
+        ring(knob_angle(value), theme::CURVE);
+    }
+    painter.circle(
+        center,
+        KNOB_FACE_RADIUS,
+        theme::PANEL,
+        Stroke::new(1.0, theme::GRID),
+    );
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        param.to_string(),
+        FontId::proportional(theme::VALUE_SIZE),
+        theme::TEXT_STRONG,
+    );
+
+    response
+}
+
+/// A small caps caption above a field ("LENGTH", "OFFSET"). `pos` is the
+/// caption's top-left corner.
+pub fn caption(painter: &Painter, pos: Pos2, text: &str) {
+    let galley = painter.layout_job(spaced_text(
+        text,
+        FontId::proportional(theme::CAPTION_SIZE),
+        theme::TEXT,
+        CAPTION_LETTER_SPACING,
+    ));
+    let y = pos.y + (CAPTION_LINE_HEIGHT - galley.size().y) / 2.0;
+    painter.galley(pos2(pos.x, y), galley, theme::TEXT);
+}
+
+/// A field showing an enum parameter's value with a dropdown arrow. Clicking
+/// it opens a list of all values.
+pub fn enum_field<T: Enum + PartialEq + Copy + 'static>(
+    ui: &mut Ui,
+    rect: Rect,
+    param: &EnumParam<T>,
+    setter: &ParamSetter,
+) -> Response {
+    let id = Id::unique(("ebb-enum-field", param.name()));
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    let popup = Popup::from_toggle_button_response(&response)
+        .align(RectAlign::BOTTOM_START)
+        .align_alternatives(&[RectAlign::TOP_START])
+        .gap(MENU_GAP)
+        .frame(
+            Frame::new()
+                .fill(theme::PANEL)
+                .stroke(Stroke::new(1.0, theme::GRID))
+                .corner_radius(MENU_RADIUS)
+                .inner_margin(MENU_PADDING)
+                .shadow(MENU_SHADOW),
+        );
+    let is_open = popup.is_open();
+
+    let painter = ui.painter();
+    let border = if response.hovered() || is_open {
+        theme::TEXT
+    } else {
+        theme::GRID
+    };
+    paint_field(painter, rect, border);
+    paint_field_text(painter, rect, &param.to_string());
+    paint_chevron(painter, rect);
+
+    popup.show(|ui| {
+        let font = FontId::proportional(theme::VALUE_SIZE);
+        let longest = T::variants()
+            .iter()
+            .map(|name| {
+                ui.painter()
+                    .layout_no_wrap(name.to_string(), font.clone(), theme::TEXT)
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max);
+        let width = menu_item_width(rect.width(), longest);
+        ui.spacing_mut().item_spacing = vec2(0.0, MENU_ITEM_GAP);
+
+        let current = param.value().to_index();
+        for (index, name) in T::variants().iter().enumerate() {
+            let (item, item_response) =
+                ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::click());
+            let painter = ui.painter();
+            let text_color = if item_response.hovered() {
+                painter.rect_filled(item, MENU_ITEM_RADIUS, theme::GRID);
+                theme::TEXT_STRONG
+            } else {
+                theme::TEXT
+            };
+            painter.text(
+                pos2(item.left() + MENU_ITEM_PADDING, item.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                font.clone(),
+                text_color,
+            );
+            if index == current {
+                paint_check(painter, item);
+            } else if item_response.clicked() {
+                setter.begin_set_parameter(param);
+                setter.set_parameter(param, T::from_index(index));
+                setter.end_set_parameter(param);
+            }
+        }
+    });
+
+    response
+}
+
+/// A field showing a float parameter's value. Drag up/down to change it,
+/// double-click to reset it to its default.
+pub fn float_field(ui: &mut Ui, rect: Rect, param: &FloatParam, setter: &ParamSetter) -> Response {
+    let id = Id::unique(("ebb-float-field", param.name()));
+    let mut response = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::ResizeVertical);
+    drag_float(ui, &mut response, param, setter);
+
+    let painter = ui.painter();
+    let border = if response.hovered() || response.dragged() {
+        theme::TEXT
+    } else {
+        theme::GRID
+    };
+    paint_field(painter, rect, border);
+    paint_field_text(painter, rect, &param.to_string());
+    response
+}
+
+/// The square settings button with a gear icon. Does nothing yet; its panel
+/// comes later.
+pub fn settings_button(ui: &mut Ui, rect: Rect) -> Response {
+    let response = ui.interact(rect, Id::unique("ebb-settings"), Sense::click());
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        SETTINGS_RADIUS,
+        theme::BG,
+        Stroke::new(1.0, theme::GRID),
+        StrokeKind::Inside,
+    );
+    let origin = rect.center() - Vec2::splat(GEAR_SIZE / 2.0);
+    let stroke = Stroke::new(GEAR_STROKE, theme::TEXT);
+    painter.add(Shape::closed_line(gear_outline(origin), stroke));
+    painter.circle_stroke(
+        rect.center(),
+        GEAR_HUB_RADIUS,
+        Stroke::new(GEAR_STROKE, theme::TEXT),
+    );
+    response
+}
+
+// ---- Shared drawing ----
+
+/// The field look: `BG` fill and a 1 px border inside `rect`.
+fn paint_field(painter: &Painter, rect: Rect, border: egui::Color32) {
+    painter.rect(
+        rect,
+        theme::FIELD_RADIUS,
+        theme::BG,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+}
+
+/// A field's value, left-aligned and vertically centred.
+fn paint_field_text(painter: &Painter, rect: Rect, text: &str) {
+    painter.text(
+        pos2(rect.left() + FIELD_TEXT_INSET, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(theme::VALUE_SIZE),
+        theme::TEXT_STRONG,
+    );
+}
+
+/// The dropdown chevron at the right end of a field (mockup: 10 px SVG,
+/// path `M2.5 3.75 L5 6.25 L7.5 3.75`).
+fn paint_chevron(painter: &Painter, rect: Rect) {
+    let origin = pos2(
+        rect.right() - FIELD_TEXT_INSET - CHEVRON_SIZE,
+        rect.center().y - CHEVRON_SIZE / 2.0,
+    );
+    let points = vec![
+        origin + vec2(2.5, 3.75),
+        origin + vec2(5.0, 6.25),
+        origin + vec2(7.5, 3.75),
+    ];
+    painter.add(Shape::line(
+        points,
+        Stroke::new(CHEVRON_STROKE, theme::TEXT),
+    ));
+}
+
+/// The check mark at the right end of the current item in a popup list.
+fn paint_check(painter: &Painter, item: Rect) {
+    let origin = pos2(
+        item.right() - MENU_ITEM_PADDING - MENU_CHECK_SIZE,
+        item.center().y - MENU_CHECK_SIZE / 2.0,
+    );
+    let points = vec![
+        origin + vec2(0.5, 4.25),
+        origin + vec2(3.0, 6.75),
+        origin + vec2(7.5, 1.5),
+    ];
+    painter.add(Shape::line(points, Stroke::new(1.5, theme::CURVE)));
+}
+
+/// One line of text with extra space between its letters.
+fn spaced_text(text: &str, font_id: FontId, color: egui::Color32, spacing: f32) -> LayoutJob {
+    LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat {
+            extra_letter_spacing: spacing,
+            ..TextFormat::simple(font_id, color)
+        },
+    )
+}
+
+// ---- Shared interaction ----
+
+/// Vertical drag and double-click reset for a float parameter.
+///
+/// A drag is one host gesture: begin when it starts, set while it moves, end
+/// when it stops. A double-click is a gesture of its own.
+fn drag_float(ui: &Ui, response: &mut Response, param: &FloatParam, setter: &ParamSetter) {
+    // While a drag runs, the value it has reached (before snapping).
+    let drag_id = response.id.with("drag-value");
+
+    if response.drag_started() {
+        setter.begin_set_parameter(param);
+        let start = param.unmodulated_normalized_value();
+        ui.ctx().data_mut(|data| data.insert_temp(drag_id, start));
+    }
+    if response.dragged()
+        && let Some(value) = ui.ctx().data(|data| data.get_temp::<f32>(drag_id))
+    {
+        let fine = ui.input(|input| input.modifiers.shift);
+        let value = drag_value(value, response.drag_delta().y, fine);
+        ui.ctx().data_mut(|data| data.insert_temp(drag_id, value));
+        let plain = param.preview_plain(value);
+        if plain != param.unmodulated_plain_value() {
+            setter.set_parameter(param, plain);
+            response.mark_changed();
+        }
+    }
+    if response.drag_stopped()
+        && ui
+            .ctx()
+            .data_mut(|data| data.remove_temp::<f32>(drag_id))
+            .is_some()
+    {
+        setter.end_set_parameter(param);
+    }
+
+    if response.double_clicked() {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, param.default_plain_value());
+        setter.end_set_parameter(param);
+        response.mark_changed();
+    }
+}
+
+// ---- Value math ----
+
+/// The normalized value after dragging `dy` pixels down from `value`
+/// (negative `dy` is up, which raises the value). `fine` slows it down.
+fn drag_value(value: f32, dy: f32, fine: bool) -> f32 {
+    let speed = if fine { FINE_DRAG_FACTOR } else { 1.0 };
+    (value - dy * speed / DRAG_PIXELS_FULL_RANGE).clamp(0.0, 1.0)
+}
+
+/// The knob angle for a normalized value, in radians clockwise from 12
+/// o'clock: -135° at 0, +135° at 1.
+fn knob_angle(normalized: f32) -> f32 {
+    -KNOB_SWEEP / 2.0 + normalized.clamp(0.0, 1.0) * KNOB_SWEEP
+}
+
+/// Points along a circular arc from angle `from` to angle `to` (radians
+/// clockwise from 12 o'clock, screen coordinates with y down).
+fn arc_points(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
+    let steps = ((to - from).abs() / ARC_STEP).ceil().max(1.0) as usize;
+    (0..=steps)
+        .map(|step| {
+            let angle = from + (to - from) * step as f32 / steps as f32;
+            center + radius * vec2(angle.sin(), -angle.cos())
+        })
+        .collect()
+}
+
+/// Each segment's width: the mockup's widths for the three sync modes,
+/// otherwise equal shares of `inner_width`.
+fn segment_widths(count: usize, inner_width: f32) -> Vec<f32> {
+    if count == SEGMENT_WIDTHS.len() {
+        return SEGMENT_WIDTHS.to_vec();
+    }
+    let gaps = SEGMENT_GAP * count.saturating_sub(1) as f32;
+    vec![(inner_width - gaps) / count.max(1) as f32; count]
+}
+
+/// The segment under `x`, measured from the first segment's left edge. A
+/// point in a gap belongs to the nearer segment; points past either end
+/// belong to the end segment.
+fn segment_at(x: f32, widths: &[f32], gap: f32) -> Option<usize> {
+    let mut right = 0.0;
+    for (index, width) in widths.iter().enumerate() {
+        right += width;
+        if x < right + gap / 2.0 {
+            return Some(index);
+        }
+        right += gap;
+    }
+    widths.len().checked_sub(1)
+}
+
+/// The width of the rows in a field's popup list: as wide as the field's
+/// inside, or wider if the longest label and its check mark need it.
+fn menu_item_width(field_width: f32, longest_label: f32) -> f32 {
+    let inside = field_width - 2.0 * (MENU_PADDING + 1.0);
+    let needed = longest_label + MENU_CHECK_SIZE + 3.0 * MENU_ITEM_PADDING;
+    inside.max(needed)
+}
+
+/// The corners of a rounded rectangle as a convex outline.
+fn rounded_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    // Corner centres, each with the angle (clockwise from 12 o'clock) its
+    // arc starts at.
+    let corners = [
+        (pos2(rect.right() - radius, rect.top() + radius), 0.0),
+        (
+            pos2(rect.right() - radius, rect.bottom() - radius),
+            0.5 * PI,
+        ),
+        (pos2(rect.left() + radius, rect.bottom() - radius), PI),
+        (pos2(rect.left() + radius, rect.top() + radius), 1.5 * PI),
+    ];
+    corners
+        .iter()
+        .flat_map(|&(center, start)| arc_points(center, radius, start, start + 0.5 * PI))
+        .collect()
+}
+
+/// One piece of the gear outline after its starting point.
+enum GearSegment {
+    Line(f32, f32),
+    /// Two control points, then the end point.
+    Cubic([f32; 6]),
+}
+
+/// Where the gear outline starts (mockup settings SVG, 16 x 16 box).
+const GEAR_START: (f32, f32) = (8.14667, 1.33333);
+
+/// The gear outline from the mockup's settings SVG, copied command by
+/// command. It ends back at [`GEAR_START`].
+const GEAR_OUTLINE: &[GearSegment] = {
+    use GearSegment::{Cubic, Line};
+    &[
+        Line(7.85333, 1.33333),
+        Cubic([7.49971, 1.33333, 7.16057, 1.47381, 6.91052, 1.72386]),
+        Cubic([6.66048, 1.97391, 6.52, 2.31304, 6.52, 2.66667]),
+        Line(6.52, 2.78667),
+        Cubic([6.51976, 3.02048, 6.45804, 3.25013, 6.34103, 3.45256]),
+        Cubic([6.22401, 3.65499, 6.05582, 3.82309, 5.85333, 3.94]),
+        Line(5.56667, 4.10667),
+        Cubic([5.36397, 4.22369, 5.13405, 4.2853, 4.9, 4.2853]),
+        Cubic([4.66595, 4.2853, 4.43603, 4.22369, 4.23333, 4.10667]),
+        Line(4.13333, 4.05333),
+        Cubic([3.82738, 3.87684, 3.46389, 3.82896, 3.12267, 3.92021]),
+        Cubic([2.78144, 4.01145, 2.49037, 4.23436, 2.31333, 4.54]),
+        Line(2.16667, 4.79333),
+        Cubic([1.99018, 5.09929, 1.9423, 5.46278, 2.03354, 5.804]),
+        Cubic([2.12478, 6.14522, 2.34769, 6.4363, 2.65333, 6.61333]),
+        Line(2.75333, 6.68),
+        Cubic([2.95485, 6.79634, 3.12241, 6.96339, 3.23937, 7.16455]),
+        Cubic([3.35632, 7.36572, 3.4186, 7.59398, 3.42, 7.82667]),
+        Line(3.42, 8.16667),
+        Cubic([3.42093, 8.40161, 3.35977, 8.63264, 3.2427, 8.83634]),
+        Cubic([3.12562, 9.04004, 2.95681, 9.20919, 2.75333, 9.32667]),
+        Line(2.65333, 9.38667),
+        Cubic([2.34769, 9.5637, 2.12478, 9.85478, 2.03354, 10.196]),
+        Cubic([1.9423, 10.5372, 1.99018, 10.9007, 2.16667, 11.2067]),
+        Line(2.31333, 11.46),
+        Cubic([2.49037, 11.7656, 2.78144, 11.9886, 3.12267, 12.0798]),
+        Cubic([3.46389, 12.171, 3.82738, 12.1232, 4.13333, 11.9467]),
+        Line(4.23333, 11.8933),
+        Cubic([4.43603, 11.7763, 4.66595, 11.7147, 4.9, 11.7147]),
+        Cubic([5.13405, 11.7147, 5.36397, 11.7763, 5.56667, 11.8933]),
+        Line(5.85333, 12.06),
+        Cubic([6.05582, 12.1769, 6.22401, 12.345, 6.34103, 12.5474]),
+        Cubic([6.45804, 12.7499, 6.51976, 12.9795, 6.52, 13.2133]),
+        Line(6.52, 13.3333),
+        Cubic([6.52, 13.687, 6.66048, 14.0261, 6.91052, 14.2761]),
+        Cubic([7.16057, 14.5262, 7.49971, 14.6667, 7.85333, 14.6667]),
+        Line(8.14667, 14.6667),
+        Cubic([8.50029, 14.6667, 8.83943, 14.5262, 9.08948, 14.2761]),
+        Cubic([9.33952, 14.0261, 9.48, 13.687, 9.48, 13.3333]),
+        Line(9.48, 13.2133),
+        Cubic([9.48024, 12.9795, 9.54196, 12.7499, 9.65897, 12.5474]),
+        Cubic([9.77599, 12.345, 9.94418, 12.1769, 10.1467, 12.06]),
+        Line(10.4333, 11.8933),
+        Cubic([10.636, 11.7763, 10.866, 11.7147, 11.1, 11.7147]),
+        Cubic([11.334, 11.7147, 11.564, 11.7763, 11.7667, 11.8933]),
+        Line(11.8667, 11.9467),
+        Cubic([12.1726, 12.1232, 12.5361, 12.171, 12.8773, 12.0798]),
+        Cubic([13.2186, 11.9886, 13.5096, 11.7656, 13.6867, 11.46]),
+        Line(13.8333, 11.2),
+        Cubic([14.0098, 10.894, 14.0577, 10.5306, 13.9665, 10.1893]),
+        Cubic([13.8752, 9.84811, 13.6523, 9.55703, 13.3467, 9.38]),
+        Line(13.2467, 9.32667),
+        Cubic([13.0432, 9.20919, 12.8744, 9.04004, 12.7573, 8.83634]),
+        Cubic([12.6402, 8.63264, 12.5791, 8.40161, 12.58, 8.16667]),
+        Line(12.58, 7.83333),
+        Cubic([12.5791, 7.59839, 12.6402, 7.36736, 12.7573, 7.16366]),
+        Cubic([12.8744, 6.95996, 13.0432, 6.79081, 13.2467, 6.67333]),
+        Line(13.3467, 6.61333),
+        Cubic([13.6523, 6.4363, 13.8752, 6.14522, 13.9665, 5.804]),
+        Cubic([14.0577, 5.46278, 14.0098, 5.09929, 13.8333, 4.79333]),
+        Line(13.6867, 4.54),
+        Cubic([13.5096, 4.23436, 13.2186, 4.01145, 12.8773, 3.92021]),
+        Cubic([12.5361, 3.82896, 12.1726, 3.87684, 11.8667, 4.05333]),
+        Line(11.7667, 4.10667),
+        Cubic([11.564, 4.22369, 11.334, 4.2853, 11.1, 4.2853]),
+        Cubic([10.866, 4.2853, 10.636, 4.22369, 10.4333, 4.10667]),
+        Line(10.1467, 3.94),
+        Cubic([9.94418, 3.82309, 9.77599, 3.65499, 9.65897, 3.45256]),
+        Cubic([9.54196, 3.25013, 9.48024, 3.02048, 9.48, 2.78667]),
+        Line(9.48, 2.66667),
+        Cubic([9.48, 2.31304, 9.33952, 1.97391, 9.08948, 1.72386]),
+        Cubic([8.83943, 1.47381, 8.50029, 1.33333, 8.14667, 1.33333]),
+    ]
+};
+
+/// The gear outline as points, with the icon's top-left corner at `origin`.
+/// The last point repeats the first; draw it as a closed line.
+fn gear_outline(origin: Pos2) -> Vec<Pos2> {
+    let at = |x: f32, y: f32| origin + vec2(x, y);
+    let mut points = vec![at(GEAR_START.0, GEAR_START.1)];
+    for segment in GEAR_OUTLINE {
+        match *segment {
+            GearSegment::Line(x, y) => points.push(at(x, y)),
+            GearSegment::Cubic([x1, y1, x2, y2, x, y]) => {
+                let p0 = *points.last().unwrap_or(&origin);
+                let (p1, p2, p3) = (at(x1, y1), at(x2, y2), at(x, y));
+                points
+                    .extend((1..=BEZIER_STEPS).map(|step| {
+                        cubic_point(p0, p1, p2, p3, step as f32 / BEZIER_STEPS as f32)
+                    }));
+            }
+        }
+    }
+    points
+}
+
+/// The point at `t` (0 to 1) on a cubic Bézier curve.
+fn cubic_point(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
+    let s = 1.0 - t;
+    let weights = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+    let v = p0.to_vec2() * weights[0]
+        + p1.to_vec2() * weights[1]
+        + p2.to_vec2() * weights[2]
+        + p3.to_vec2() * weights[3];
+    v.to_pos2()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn dragging_up_200_px_covers_the_whole_range() {
+        assert!(close(drag_value(0.0, -200.0, false), 1.0));
+        assert!(close(drag_value(1.0, 200.0, false), 0.0));
+        assert!(close(drag_value(0.5, -20.0, false), 0.6));
+        assert!(close(drag_value(0.5, 20.0, false), 0.4));
+    }
+
+    #[test]
+    fn shift_drag_moves_at_a_tenth_of_the_speed() {
+        assert!(close(drag_value(0.5, -20.0, true), 0.51));
+        assert!(close(drag_value(0.5, -200.0, true), 0.6));
+    }
+
+    #[test]
+    fn dragging_stops_at_the_ends_of_the_range() {
+        assert_eq!(drag_value(0.9, -1000.0, false), 1.0);
+        assert_eq!(drag_value(0.1, 1000.0, false), 0.0);
+    }
+
+    #[test]
+    fn the_knob_sweeps_from_seven_thirty_to_four_thirty() {
+        assert!(close(knob_angle(0.0), -0.75 * PI));
+        assert!(close(knob_angle(0.5), 0.0));
+        assert!(close(knob_angle(1.0), 0.75 * PI));
+        // The mockup's 80 % arc ends at about 81° past 12 o'clock.
+        assert!(close(knob_angle(0.8), 81.0_f32.to_radians()));
+    }
+
+    #[test]
+    fn arcs_start_and_end_at_their_angles() {
+        let center = pos2(28.0, 28.0);
+        let points = arc_points(center, 10.0, knob_angle(0.0), knob_angle(1.0));
+        let first = points[0];
+        let last = points[points.len() - 1];
+        // 7:30 is down and left, 4:30 down and right.
+        assert!(close(first.x, 28.0 - 10.0 * 0.5_f32.sqrt()));
+        assert!(close(first.y, 28.0 + 10.0 * 0.5_f32.sqrt()));
+        assert!(close(last.x, 28.0 + 10.0 * 0.5_f32.sqrt()));
+        assert!(close(last.y, first.y));
+        for point in points {
+            assert!(close((point - center).length(), 10.0));
+        }
+    }
+
+    #[test]
+    fn the_sync_switch_uses_the_mockup_widths() {
+        assert_eq!(segment_widths(3, 158.0), vec![50.0, 56.0, 48.0]);
+        // They fill the switch: 164 px minus border and padding on each side.
+        let total: f32 = SEGMENT_WIDTHS.iter().sum::<f32>() + 2.0 * SEGMENT_GAP;
+        assert!(close(total, 164.0 - 2.0 * SWITCH_INSET));
+    }
+
+    #[test]
+    fn other_switches_share_the_width_equally() {
+        assert_eq!(segment_widths(2, 102.0), vec![50.0, 50.0]);
+        assert!(segment_widths(0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn a_click_picks_the_segment_under_it() {
+        let widths = [50.0, 56.0, 48.0];
+        assert_eq!(segment_at(0.0, &widths, 2.0), Some(0));
+        assert_eq!(segment_at(49.0, &widths, 2.0), Some(0));
+        // The 2 px gap after Host is split between Host and Audio.
+        assert_eq!(segment_at(50.5, &widths, 2.0), Some(0));
+        assert_eq!(segment_at(51.5, &widths, 2.0), Some(1));
+        assert_eq!(segment_at(100.0, &widths, 2.0), Some(1));
+        assert_eq!(segment_at(130.0, &widths, 2.0), Some(2));
+        // Past either end: the end segment.
+        assert_eq!(segment_at(-3.0, &widths, 2.0), Some(0));
+        assert_eq!(segment_at(170.0, &widths, 2.0), Some(2));
+        assert_eq!(segment_at(10.0, &[], 2.0), None);
+    }
+
+    #[test]
+    fn popup_rows_are_as_wide_as_the_field_or_their_label() {
+        // A 64 px field leaves 54 px inside the menu's border and padding.
+        assert_eq!(menu_item_width(64.0, 10.0), 54.0);
+        assert_eq!(menu_item_width(64.0, 40.0), 40.0 + MENU_CHECK_SIZE + 30.0);
+    }
+
+    #[test]
+    fn the_logo_cup_stays_inside_its_rectangle() {
+        let rect = Rect::from_min_max(pos2(3.0, 10.5), pos2(21.0, 19.5));
+        let points = rounded_rect_points(rect, 1.5);
+        for point in &points {
+            assert!(rect.expand(1e-4).contains(*point));
+        }
+        // Each corner's arc touches both of its edges.
+        assert!(points.iter().any(|p| close(p.x, 21.0) && close(p.y, 12.0)));
+        assert!(points.iter().any(|p| close(p.x, 19.5) && close(p.y, 10.5)));
+    }
+
+    #[test]
+    fn the_gear_outline_is_closed_and_fits_its_box() {
+        let origin = pos2(100.0, 50.0);
+        let points = gear_outline(origin);
+        let first = points[0];
+        let last = points[points.len() - 1];
+        assert!(close(first.x, last.x) && close(first.y, last.y));
+        assert!(close(first.x, 100.0 + GEAR_START.0));
+        let bounds = Rect::from_min_size(origin, Vec2::splat(GEAR_SIZE));
+        assert!(points.iter().all(|p| bounds.contains(*p)));
+    }
+
+    #[test]
+    fn bezier_points_run_from_start_to_end() {
+        let (p0, p1, p2, p3) = (
+            pos2(0.0, 0.0),
+            pos2(0.0, 1.0),
+            pos2(1.0, 1.0),
+            pos2(1.0, 0.0),
+        );
+        assert_eq!(cubic_point(p0, p1, p2, p3, 0.0), p0);
+        assert_eq!(cubic_point(p0, p1, p2, p3, 1.0), p3);
+        let mid = cubic_point(p0, p1, p2, p3, 0.5);
+        assert!(close(mid.x, 0.5) && close(mid.y, 0.75));
+    }
+}
