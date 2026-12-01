@@ -1,7 +1,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/ebb-lockup.svg">
-    <img src="assets/logo/ebb-lockup-ink.svg" alt="Ebb" height="54">
+    <img src="assets/logo/ebb-lockup-ink.svg" alt="Ebb" height="53">
   </picture>
 </h1>
 
