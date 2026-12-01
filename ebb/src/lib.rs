@@ -7,7 +7,7 @@ use nice_plug_egui::{
     EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor,
 };
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod clock;
 mod curve;
@@ -29,11 +29,24 @@ const PROBE_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(360.0, 240.0);
 /// How long the probe's peak meter takes to fall by 12 dB in silence.
 const PEAK_DECAY_MS: f32 = 300.0;
 
-/// Work the audio thread hands to a background thread, because it needs a
+/// Work the audio thread hands to FL Studio's main thread, because it needs a
 /// lock or new memory, which the audio thread must never use.
 pub enum EbbTask {
-    /// Replace the curve with the factory preset at this index.
-    LoadFactoryPreset(usize),
+    /// Replace the curve with the preset in [`PresetRequest::index`].
+    LoadRequestedPreset,
+}
+
+/// The factory preset the audio thread wants loaded, shared with the task
+/// that loads it.
+///
+/// The audio thread only posts a task when none is waiting, and the task loads
+/// whatever preset is newest when it runs. Moving the preset parameter a
+/// thousand times a second still queues only a few tasks, and the last choice
+/// always wins.
+#[derive(Default)]
+struct PresetRequest {
+    index: AtomicUsize,
+    task_waiting: AtomicBool,
 }
 
 pub struct Ebb {
@@ -41,6 +54,7 @@ pub struct Ebb {
     /// The temporary preset parameter's value in the last block, to notice
     /// when it changes. `None` until the first block.
     last_preset: Option<i32>,
+    preset_request: Arc<PresetRequest>,
 
     /// Sample rate from the host, set in `activate()`.
     sample_rate: f32,
@@ -68,6 +82,7 @@ impl Default for Ebb {
         Self {
             params: Arc::new(EbbParams::default()),
             last_preset: None,
+            preset_request: Arc::default(),
             sample_rate: 44100.0,
             clock: HostClock::default(),
             curve: CurveSnapshot::new(),
@@ -126,10 +141,16 @@ impl Plugin for Ebb {
 
     fn task_executor(&mut self) -> TaskExecutor<Self> {
         let curve = self.params.curve.clone();
-        // Runs on a background thread, where waiting for the lock and
+        let request = self.preset_request.clone();
+        // Runs on FL Studio's main thread, where waiting for the lock and
         // allocating the new curve are fine.
         Box::new(move |task| match task {
-            EbbTask::LoadFactoryPreset(index) => {
+            EbbTask::LoadRequestedPreset => {
+                // Clear the flag before reading the index: a change that
+                // lands after this point posts a new task, so it is never
+                // lost.
+                request.task_waiting.store(false, Ordering::Release);
+                let index = request.index.load(Ordering::Acquire);
                 if let Some(preset) = FACTORY_PRESETS.get(index) {
                     curve.set(preset.curve());
                 }
@@ -186,13 +207,17 @@ impl Plugin for Ebb {
             self.curve.update(&points[..len]);
         }
 
-        // When the temporary preset parameter changes, load that preset in
-        // the background. The first block only notes the value: after FL
+        // When the temporary preset parameter changes, ask the main thread to
+        // load that preset. The first block only notes the value: after FL
         // reopens a project, the curve must come from the saved state, not
         // from the parameter loading its preset again.
         let preset = self.params.preset.value();
         if self.last_preset.is_some_and(|last| last != preset) {
-            context.execute_background(EbbTask::LoadFactoryPreset(preset as usize));
+            let request = &self.preset_request;
+            request.index.store(preset as usize, Ordering::Release);
+            if !request.task_waiting.swap(true, Ordering::AcqRel) {
+                context.execute_gui(EbbTask::LoadRequestedPreset);
+            }
         }
         self.last_preset = Some(preset);
 
