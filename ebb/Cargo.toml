@@ -29,3 +29,6 @@ egui = { version = "0.37.0", features = ["default_fonts"] }
 parking_lot = "0.12"
 # Saves the curve in the plugin state (and later in preset files).
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
