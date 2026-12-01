@@ -1067,4 +1067,349 @@ mod tests {
         assert_eq!(snapshot.points(), &many[..MAX_POINTS]);
         assert!(!snapshot.update(&many));
     }
+
+    #[test]
+    fn snap_x_rounds_to_sixteenths() {
+        assert_eq!(snap_x(0.03), 0.0);
+        assert_eq!(snap_x(0.04), 0.0625);
+        assert_eq!(snap_x(0.5), 0.5);
+        assert_eq!(snap_x(0.3), 0.3125);
+        assert_eq!(snap_x(0.97), 1.0);
+        assert_eq!(snap_x(-0.2), 0.0);
+        assert_eq!(snap_x(1.7), 1.0);
+        assert_eq!(snap_x(f32::INFINITY), 1.0);
+        assert!(snap_x(f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn snap_y_rounds_to_steps_of_five_percent() {
+        assert_eq!(snap_y(0.024), 0.0);
+        assert_eq!(snap_y(0.026), SNAP_Y);
+        assert_eq!(snap_y(0.999), 1.0);
+        assert_eq!(snap_y(1.0), 1.0);
+        assert_eq!(snap_y(-0.3), 0.0);
+        assert_eq!(snap_y(f32::NEG_INFINITY), 0.0);
+        assert!(snap_y(f32::NAN).is_nan());
+        assert!((snap_y(0.51) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snapping_never_leaves_the_cycle() {
+        for i in 0..=1000 {
+            let v = i as f32 / 1000.0;
+            assert!((0.0..=1.0).contains(&snap_x(v)), "snap_x({v})");
+            assert!((0.0..=1.0).contains(&snap_y(v)), "snap_y({v})");
+        }
+    }
+
+    /// Three points: 0, 0.5 and 1, with a Hold segment from the middle one.
+    fn three_points() -> Curve {
+        Curve::from_points(&[
+            pt(0.0, 0.0, 0.2, SegMode::Curve),
+            pt(0.5, 0.5, -0.4, SegMode::Hold),
+            pt(1.0, 1.0, 0.0, SegMode::Curve),
+        ])
+    }
+
+    #[test]
+    fn move_point_moves_an_inner_point() {
+        let mut curve = three_points();
+        curve.move_point(1, 0.3, 0.8);
+        assert_eq!(curve.points[1], pt(0.3, 0.8, -0.4, SegMode::Hold));
+        assert_valid(&curve.points);
+    }
+
+    #[test]
+    fn move_point_keeps_the_endpoints_x() {
+        let mut curve = three_points();
+        curve.move_point(0, 0.4, 0.6);
+        curve.move_point(2, 0.6, 0.1);
+        assert_eq!(curve.points[0].x, 0.0);
+        assert_eq!(curve.points[0].y, 0.6);
+        assert_eq!(curve.points[2].x, 1.0);
+        assert_eq!(curve.points[2].y, 0.1);
+        assert_valid(&curve.points);
+    }
+
+    #[test]
+    fn move_point_stops_short_of_the_neighbours() {
+        let mut curve = three_points();
+        curve.move_point(1, -5.0, 0.5);
+        assert!(far_enough(0.0, curve.points[1].x));
+        assert!(curve.points[1].x < 2.0 * MIN_GAP);
+        curve.move_point(1, 5.0, 0.5);
+        assert!(far_enough(curve.points[1].x, 1.0));
+        assert!(curve.points[1].x > 1.0 - 2.0 * MIN_GAP);
+        assert_valid(&curve.points);
+    }
+
+    #[test]
+    fn move_point_respects_the_gap_whatever_the_rounding() {
+        // `prev + MIN_GAP` can round below the gap `normalize` checks for.
+        // Pressing against every neighbour position must still stay valid.
+        for i in 1..1000 {
+            let prev = i as f32 / 1000.0 * 0.5;
+            let mut curve = Curve::from_points(&[
+                Point::new(0.0, 0.0),
+                Point::new(prev, 0.5),
+                Point::new(prev + 0.25, 0.5),
+                Point::new(1.0, 1.0),
+            ]);
+            curve.move_point(2, 0.0, f32::NAN);
+            assert_valid(&curve.points);
+            curve.move_point(1, 1.0, f32::NAN);
+            assert_valid(&curve.points);
+        }
+    }
+
+    #[test]
+    fn move_point_clamps_y() {
+        let mut curve = three_points();
+        curve.move_point(1, 0.5, 3.0);
+        assert_eq!(curve.points[1].y, 1.0);
+        curve.move_point(1, 0.5, -3.0);
+        assert_eq!(curve.points[1].y, 0.0);
+    }
+
+    #[test]
+    fn move_point_treats_nan_as_no_change() {
+        let mut curve = three_points();
+        curve.move_point(1, f32::NAN, 0.7);
+        assert_eq!(curve.points[1].x, 0.5);
+        assert_eq!(curve.points[1].y, 0.7);
+        curve.move_point(1, 0.4, f32::NAN);
+        assert_eq!(curve.points[1].x, 0.4);
+        assert_eq!(curve.points[1].y, 0.7);
+    }
+
+    #[test]
+    fn move_point_ignores_an_index_out_of_range() {
+        let mut curve = three_points();
+        curve.move_point(3, 0.5, 0.5);
+        curve.move_point(usize::MAX, 0.5, 0.5);
+        assert_eq!(curve, three_points());
+    }
+
+    #[test]
+    fn insert_point_splits_a_segment() {
+        let mut curve = three_points();
+        assert_eq!(curve.insert_point(0.75, 0.2), Some(2));
+        assert_eq!(curve.points.len(), 4);
+        // Takes the split segment's shape; the point before keeps its own.
+        assert_eq!(curve.points[2], pt(0.75, 0.2, -0.4, SegMode::Hold));
+        assert_eq!(curve.points[1], pt(0.5, 0.5, -0.4, SegMode::Hold));
+        assert_eq!(curve.insert_point(0.25, 0.9), Some(1));
+        assert_eq!(curve.points[1], pt(0.25, 0.9, 0.2, SegMode::Curve));
+        assert_valid(&curve.points);
+    }
+
+    #[test]
+    fn insert_point_clamps_y() {
+        let mut curve = three_points();
+        let index = curve.insert_point(0.25, 4.0).unwrap();
+        assert_eq!(curve.points[index].y, 1.0);
+        let index = curve.insert_point(0.75, -4.0).unwrap();
+        assert_eq!(curve.points[index].y, 0.0);
+    }
+
+    #[test]
+    fn insert_point_with_nan_y_lands_on_the_curve() {
+        let mut curve = three_points();
+        let before = curve.eval(0.25);
+        let index = curve.insert_point(0.25, f32::NAN).unwrap();
+        assert_eq!(curve.points[index].y, before);
+        assert_valid(&curve.points);
+    }
+
+    #[test]
+    fn insert_point_refuses_too_close_to_a_point() {
+        let mut curve = three_points();
+        for x in [
+            0.0,
+            MIN_GAP / 2.0,
+            0.5 - MIN_GAP / 2.0,
+            0.5,
+            0.5 + MIN_GAP / 2.0,
+            1.0 - MIN_GAP / 2.0,
+            1.0,
+            -1.0,
+            2.0,
+            f32::NAN,
+        ] {
+            assert_eq!(curve.insert_point(x, 0.5), None, "x = {x}");
+            assert_eq!(curve, three_points(), "x = {x}");
+        }
+    }
+
+    #[test]
+    fn insert_point_refuses_past_the_limit() {
+        let mut curve = Curve::flat();
+        let mut added = 0;
+        for i in 1..MAX_POINTS - 1 {
+            assert!(curve.insert_point(i as f32 / 100.0, 0.5).is_some());
+            added += 1;
+        }
+        assert_eq!(added, MAX_POINTS - 2);
+        assert_eq!(curve.points.len(), MAX_POINTS);
+        let full = curve.clone();
+        assert_eq!(curve.insert_point(0.9, 0.5), None);
+        assert_eq!(curve, full);
+        assert_valid(&curve.points);
+    }
+
+    #[test]
+    fn delete_point_removes_an_inner_point() {
+        let mut curve = three_points();
+        assert!(curve.delete_point(1));
+        assert_eq!(
+            curve.points,
+            vec![
+                pt(0.0, 0.0, 0.2, SegMode::Curve),
+                pt(1.0, 1.0, 0.0, SegMode::Curve)
+            ]
+        );
+    }
+
+    #[test]
+    fn delete_point_refuses_the_endpoints_and_bad_indices() {
+        let mut curve = three_points();
+        for index in [0, 2, 3, usize::MAX] {
+            assert!(!curve.delete_point(index), "index {index}");
+        }
+        assert_eq!(curve, three_points());
+        let mut flat = Curve::flat();
+        assert!(!flat.delete_point(0));
+        assert!(!flat.delete_point(1));
+        assert_eq!(flat, Curve::flat());
+    }
+
+    #[test]
+    fn set_tension_sets_and_clamps() {
+        let mut curve = three_points();
+        curve.set_tension(0, 0.7);
+        assert_eq!(curve.points[0].tension, 0.7);
+        curve.set_tension(1, 5.0);
+        assert_eq!(curve.points[1].tension, 1.0);
+        curve.set_tension(1, f32::NEG_INFINITY);
+        assert_eq!(curve.points[1].tension, -1.0);
+        curve.set_tension(1, f32::NAN);
+        assert_eq!(curve.points[1].tension, -1.0);
+    }
+
+    #[test]
+    fn set_tension_ignores_the_last_point_and_bad_indices() {
+        let mut curve = three_points();
+        for index in [2, 3, usize::MAX] {
+            curve.set_tension(index, 0.9);
+        }
+        assert_eq!(curve, three_points());
+    }
+
+    #[test]
+    fn set_mode_sets_the_segment_mode() {
+        let mut curve = three_points();
+        curve.set_mode(0, SegMode::Hold);
+        curve.set_mode(1, SegMode::Curve);
+        assert_eq!(curve.points[0].mode, SegMode::Hold);
+        assert_eq!(curve.points[1].mode, SegMode::Curve);
+    }
+
+    #[test]
+    fn set_mode_ignores_the_last_point_and_bad_indices() {
+        let mut curve = three_points();
+        for index in [2, 3, usize::MAX] {
+            curve.set_mode(index, SegMode::Hold);
+        }
+        assert_eq!(curve, three_points());
+    }
+
+    /// A random value for an editing operation: mostly in range, sometimes a
+    /// little outside, sometimes NaN.
+    fn random_value(rng: &mut XorShift) -> f32 {
+        let roll = rng.next_unit();
+        if roll < 0.03 {
+            f32::NAN
+        } else if roll < 0.1 {
+            rng.next_unit() * 4.0 - 2.0
+        } else {
+            rng.next_unit()
+        }
+    }
+
+    /// A random index: usually a real point, sometimes past the end.
+    fn random_index(rng: &mut XorShift, len: usize) -> usize {
+        (rng.next_unit() * (len + 2) as f32) as usize
+    }
+
+    /// `points` without the point at `index`.
+    fn without(points: &[Point], index: usize) -> Vec<Point> {
+        let mut rest = points.to_vec();
+        rest.remove(index);
+        rest
+    }
+
+    #[test]
+    fn random_edits_keep_the_curve_valid_and_in_order() {
+        let mut rng = XorShift(0xC0FF_EE11);
+        for (n, start) in test_curves().into_iter().enumerate() {
+            let mut curve = start;
+            for step in 0..3000 {
+                let before = curve.points.clone();
+                let len = before.len();
+                let index = random_index(&mut rng, len);
+                let op = rng.next_unit();
+                if op < 0.4 {
+                    let (x, y) = (random_value(&mut rng), random_value(&mut rng));
+                    curve.move_point(index, x, y);
+                    // Every other point is untouched, so the order holds.
+                    if index < len {
+                        assert_eq!(
+                            without(&curve.points, index),
+                            without(&before, index),
+                            "curve {n}, step {step}: move changed another point"
+                        );
+                    } else {
+                        assert_eq!(curve.points, before);
+                    }
+                } else if op < 0.7 {
+                    // Sometimes right next to an existing point.
+                    let x = if rng.next_unit() < 0.2 {
+                        before[index.min(len - 1)].x + (rng.next_unit() - 0.5) * 4.0 * MIN_GAP
+                    } else {
+                        random_value(&mut rng)
+                    };
+                    match curve.insert_point(x, random_value(&mut rng)) {
+                        Some(at) => assert_eq!(
+                            without(&curve.points, at),
+                            before,
+                            "curve {n}, step {step}: insert moved a point"
+                        ),
+                        None => assert_eq!(curve.points, before),
+                    }
+                } else if op < 0.85 {
+                    if curve.delete_point(index) {
+                        assert_eq!(curve.points, without(&before, index));
+                    } else {
+                        assert_eq!(curve.points, before);
+                    }
+                } else if op < 0.95 {
+                    curve.set_tension(index, random_value(&mut rng) * 3.0 - 1.5);
+                    assert_eq!(curve.points.len(), len);
+                } else {
+                    let mode = if rng.next_unit() < 0.5 {
+                        SegMode::Curve
+                    } else {
+                        SegMode::Hold
+                    };
+                    curve.set_mode(index, mode);
+                    assert_eq!(curve.points.len(), len);
+                }
+
+                assert_valid(&curve.points);
+                let mut again = curve.clone();
+                again.normalize();
+                assert_eq!(again, curve, "curve {n}, step {step}: not valid");
+            }
+        }
+    }
 }
