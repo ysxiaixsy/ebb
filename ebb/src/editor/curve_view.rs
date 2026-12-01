@@ -916,3 +916,345 @@ fn water_mesh(line: &[Pos2], baseline: f32) -> Mesh {
     }
     mesh
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::FACTORY_PRESETS;
+
+    /// The editor at the window's origin, so screen positions are editor
+    /// coordinates, as in the mockup.
+    fn editor() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(640.0, 288.0))
+    }
+
+    fn assert_near(actual: Pos2, expected: Pos2) {
+        assert!(
+            (actual - expected).length() < 0.01,
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    /// Classic Pump: (0, 0) curving up to (0.6, 1), then flat to (1, 1).
+    fn classic_pump() -> &'static [Point] {
+        FACTORY_PRESETS[0].points
+    }
+
+    #[test]
+    fn plot_rect_matches_the_mockup_and_follows_the_editor() {
+        assert_eq!(
+            plot_rect(editor()),
+            Rect::from_min_max(pos2(40.0, 18.0), pos2(624.0, 258.0))
+        );
+        // The editor sits below the 40 px top bar in the window.
+        let moved = Rect::from_min_size(pos2(0.0, 40.0), vec2(640.0, 288.0));
+        assert_eq!(
+            plot_rect(moved),
+            Rect::from_min_max(pos2(40.0, 58.0), pos2(624.0, 298.0))
+        );
+    }
+
+    #[test]
+    fn corners_map_to_the_plot_corners() {
+        let plot = plot_rect(editor());
+        assert_near(to_screen(plot, 0.0, 0.0), pos2(40.0, 258.0));
+        assert_near(to_screen(plot, 0.0, 1.0), pos2(40.0, 18.0));
+        assert_near(to_screen(plot, 1.0, 0.0), pos2(624.0, 258.0));
+        assert_near(to_screen(plot, 1.0, 1.0), pos2(624.0, 18.0));
+        assert_near(to_screen(plot, 0.6, 1.0), pos2(390.4, 18.0));
+    }
+
+    #[test]
+    fn screen_and_curve_positions_round_trip() {
+        let plot = plot_rect(Rect::from_min_size(pos2(0.0, 40.0), vec2(640.0, 288.0)));
+        for (x, y) in [(0.0, 0.0), (0.6, 1.0), (0.25, 0.4), (1.0, 0.05)] {
+            let (back_x, back_y) = from_screen(plot, to_screen(plot, x, y));
+            assert_close(back_x, x);
+            assert_close(back_y, y);
+        }
+        // Outside the plot clamps to its edges.
+        assert_eq!(from_screen(plot, pos2(0.0, 0.0)), (0.0, 1.0));
+        assert_eq!(from_screen(plot, pos2(700.0, 400.0)), (1.0, 0.0));
+    }
+
+    #[test]
+    fn playhead_at_0_42_is_where_the_mockup_draws_it() {
+        let x = playhead_x(plot_rect(editor()), 0.42);
+        assert!((x - 285.28).abs() < 0.01, "got {x}");
+    }
+
+    #[test]
+    fn classic_pump_tension_handles_match_the_mockup() {
+        let plot = plot_rect(editor());
+        let handles: Vec<(usize, Pos2)> = tension_handles(classic_pump(), plot).collect();
+        assert_eq!(handles.len(), 2);
+        assert_eq!((handles[0].0, handles[1].0), (0, 1));
+        assert_near(handles[0].1, pos2(215.2, 192.16));
+        assert_near(handles[1].1, pos2(507.2, 18.0));
+    }
+
+    #[test]
+    fn hold_segment_is_flat_then_jumps_and_has_no_tension_handle() {
+        let plot = plot_rect(editor());
+        let points = [
+            Point {
+                x: 0.0,
+                y: 0.5,
+                tension: 0.0,
+                mode: SegMode::Hold,
+            },
+            Point::new(0.5, 1.0),
+            Point::new(1.0, 1.0),
+        ];
+        let line = curve_polyline(&points, plot);
+        let jump_x = to_screen(plot, 0.5, 0.0).x;
+        let held_y = to_screen(plot, 0.0, 0.5).y;
+        let top_y = to_screen(plot, 0.0, 1.0).y;
+
+        let jump = line
+            .windows(2)
+            .position(|w| w[0].x == jump_x && w[1].x == jump_x)
+            .expect("no vertical step at the hold's end");
+        assert_eq!(line[jump].y, held_y);
+        assert_eq!(line[jump + 1].y, top_y);
+        // Flat before the jump.
+        assert!(line[..=jump].iter().all(|p| p.y == held_y));
+
+        // Only the Curve segment after the jump gets a handle.
+        let handles: Vec<(usize, Pos2)> = tension_handles(&points, plot).collect();
+        assert_eq!(handles.len(), 1);
+        assert_eq!(handles[0].0, 1);
+        assert_near(handles[0].1, to_screen(plot, 0.75, 1.0));
+    }
+
+    #[test]
+    fn polyline_is_dense_ordered_and_hits_every_point() {
+        let plot = plot_rect(editor());
+        let points = classic_pump();
+        let line = curve_polyline(points, plot);
+        assert!(line.len() >= 584, "only {} vertices", line.len());
+        assert!(line.windows(2).all(|w| w[0].x <= w[1].x && w[0] != w[1]));
+        for p in points {
+            let at = to_screen(plot, p.x, p.y);
+            assert!(line.contains(&at), "missing point {at:?}");
+        }
+    }
+
+    #[test]
+    fn water_covers_exactly_the_area_under_a_flat_curve() {
+        let plot = plot_rect(editor());
+        let line = curve_polyline(FACTORY_PRESETS[7].points, plot);
+        let mesh = water_mesh(&line, plot.bottom());
+        assert!(mesh.is_valid());
+        let area: f32 = mesh
+            .triangles()
+            .map(|[a, b, c]| {
+                let [a, b, c] = [a, b, c].map(|i| mesh.vertices[i as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum();
+        assert!((area - plot.area()).abs() < 1.0, "area {area}");
+    }
+
+    #[test]
+    fn hit_test_finds_points_within_five_pixels() {
+        let plot = plot_rect(editor());
+        let points = classic_pump();
+        // P1 at (390.4, 18).
+        assert_eq!(
+            hit_test(points, plot, pos2(390.4, 18.0)),
+            Some(Hit::Point(1))
+        );
+        assert_eq!(
+            hit_test(points, plot, pos2(393.4, 21.0)),
+            Some(Hit::Point(1))
+        );
+        assert_eq!(hit_test(points, plot, pos2(390.4, 23.5)), None);
+        // The corners, even from just outside the plot.
+        assert_eq!(
+            hit_test(points, plot, pos2(37.0, 260.0)),
+            Some(Hit::Point(0))
+        );
+        assert_eq!(
+            hit_test(points, plot, pos2(626.0, 16.0)),
+            Some(Hit::Point(2))
+        );
+        // Empty plot.
+        assert_eq!(hit_test(points, plot, pos2(300.0, 200.0)), None);
+    }
+
+    #[test]
+    fn hit_test_finds_tension_handles_within_four_pixels() {
+        let plot = plot_rect(editor());
+        let points = classic_pump();
+        // The P0 -> P1 handle at (215.2, 192.16).
+        assert_eq!(
+            hit_test(points, plot, pos2(215.2, 192.16)),
+            Some(Hit::Tension(0))
+        );
+        assert_eq!(
+            hit_test(points, plot, pos2(218.2, 194.16)),
+            Some(Hit::Tension(0))
+        );
+        assert_eq!(hit_test(points, plot, pos2(215.2, 196.7)), None);
+        assert_eq!(
+            hit_test(points, plot, pos2(507.2, 18.0)),
+            Some(Hit::Tension(1))
+        );
+    }
+
+    #[test]
+    fn a_point_wins_over_a_tension_handle_and_the_nearest_point_wins() {
+        let plot = plot_rect(editor());
+        // A short segment: its handle sits 2.9 px from each point.
+        let points = [
+            Point::new(0.0, 0.0),
+            Point::new(0.49, 0.5),
+            Point::new(0.5, 0.5),
+            Point::new(1.0, 1.0),
+        ];
+        let handle = tension_handles(&points, plot).find(|h| h.0 == 1).unwrap().1;
+        assert!(matches!(
+            hit_test(&points, plot, handle),
+            Some(Hit::Point(_))
+        ));
+        let p1 = to_screen(plot, 0.49, 0.5);
+        let p2 = to_screen(plot, 0.5, 0.5);
+        assert_eq!(
+            hit_test(&points, plot, p1 + vec2(1.0, 0.0)),
+            Some(Hit::Point(1))
+        );
+        assert_eq!(
+            hit_test(&points, plot, p2 - vec2(1.0, 0.0)),
+            Some(Hit::Point(2))
+        );
+    }
+
+    #[test]
+    fn a_point_drag_follows_the_mouse_and_shift_slows_it_tenfold() {
+        let plot = plot_rect(editor());
+        // The plot is 584 x 240 px.
+        let (x, y) = drag_point((0.5, 0.5), vec2(58.4, -24.0), plot, false);
+        assert_close(x, 0.6);
+        assert_close(y, 0.6);
+        let (x, y) = drag_point((0.5, 0.5), vec2(58.4, -24.0), plot, true);
+        assert_close(x, 0.51);
+        assert_close(y, 0.51);
+        // The target stays inside the plot.
+        assert_eq!(
+            drag_point((0.9, 0.1), vec2(500.0, 500.0), plot, false),
+            (1.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_tension_drag_bends_the_segment_toward_the_mouse() {
+        // Rising segment: dragging up (negative dy) lifts the middle, which
+        // is a fast start, so tension goes down.
+        assert_close(drag_tension(0.0, -10.0, true, false), -0.2);
+        assert_close(drag_tension(0.0, 10.0, true, false), 0.2);
+        // Falling segment: the same drag lifts the middle with a slow start,
+        // so tension goes up.
+        assert_close(drag_tension(0.0, -10.0, false, false), 0.2);
+        assert_close(drag_tension(0.0, 10.0, false, false), -0.2);
+        // 100 px sweeps the whole range; past it, tension stays at the end.
+        assert_close(drag_tension(1.0, -100.0, true, false), -1.0);
+        assert_close(drag_tension(0.5, -300.0, true, false), -1.0);
+        // Shift: a tenth of the speed.
+        assert_close(drag_tension(0.0, -10.0, true, true), -0.02);
+    }
+
+    #[test]
+    fn dragging_a_tension_handle_up_raises_the_middle_of_the_segment() {
+        let middle = |a: Point, b: Point, tension: f32| {
+            let a = Point { tension, ..a };
+            eval_points(&[a, b], 0.5)
+        };
+        for (a, b) in [
+            (Point::new(0.0, 0.0), Point::new(1.0, 1.0)),
+            (Point::new(0.0, 1.0), Point::new(1.0, 0.2)),
+        ] {
+            let rising = segment_rises(&[a, b], 0);
+            let up = drag_tension(0.0, -20.0, rising, false);
+            assert!(middle(a, b, up) > middle(a, b, 0.0), "{a:?} -> {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_flat_segment_counts_as_rising() {
+        let flat = [Point::new(0.0, 0.5), Point::new(1.0, 0.5)];
+        assert!(segment_rises(&flat, 0));
+        let falling = [Point::new(0.0, 0.6), Point::new(1.0, 0.5)];
+        assert!(!segment_rises(&falling, 0));
+    }
+
+    #[test]
+    fn the_label_sits_below_right_and_stays_inside_the_plot() {
+        let plot = plot_rect(editor());
+        let size = vec2(110.0, 23.0);
+        // Where the mockup puts P1's label.
+        let rect = label_rect(pos2(390.4, 18.0), size, plot);
+        assert_near(rect.min, pos2(402.4, 28.0));
+        // Near the right edge: flips to the left of the point.
+        let rect = label_rect(pos2(624.0, 18.0), size, plot);
+        assert_near(rect.min, pos2(624.0 - 12.0 - 110.0, 28.0));
+        // Near the bottom: flips above.
+        let rect = label_rect(pos2(40.0, 258.0), size, plot);
+        assert_near(rect.min, pos2(52.0, 258.0 - 10.0 - 23.0));
+        // Anywhere, it stays inside the plot.
+        for anchor in [
+            pos2(40.0, 18.0),
+            pos2(624.0, 258.0),
+            pos2(300.0, 250.0),
+            pos2(620.0, 140.0),
+            pos2(0.0, 0.0),
+            pos2(700.0, 300.0),
+        ] {
+            let rect = label_rect(anchor, size, plot);
+            assert!(plot.contains_rect(rect), "{anchor:?} -> {rect:?}");
+        }
+    }
+
+    #[test]
+    fn values_show_two_decimals_and_never_minus_zero() {
+        assert_eq!(two_decimals(0.6), "0.60");
+        assert_eq!(two_decimals(1.0), "1.00");
+        assert_eq!(two_decimals(-0.3), "-0.30");
+        assert_eq!(two_decimals(-0.001), "0.00");
+        assert_eq!(two_decimals(-0.0), "0.00");
+    }
+
+    #[test]
+    fn only_inner_points_can_be_deleted_and_the_last_has_no_menu() {
+        let points = classic_pump();
+        assert!(!is_deletable(points, 0));
+        assert!(is_deletable(points, 1));
+        assert!(!is_deletable(points, 2));
+        assert!(has_menu(points, 0));
+        assert!(has_menu(points, 1));
+        assert!(!has_menu(points, 2));
+    }
+
+    #[test]
+    fn the_selection_follows_its_point_after_a_delete() {
+        assert_eq!(selection_after_delete(Some(2), 2), None);
+        assert_eq!(selection_after_delete(Some(3), 2), Some(2));
+        assert_eq!(selection_after_delete(Some(1), 2), Some(1));
+        assert_eq!(selection_after_delete(None, 2), None);
+    }
+
+    #[test]
+    fn the_menu_is_170_px_wide_in_all() {
+        assert_eq!(
+            menu_item_width() + 2.0 * (MENU_PADDING + MENU_BORDER),
+            170.0
+        );
+    }
+}
