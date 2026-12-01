@@ -45,3 +45,49 @@ impl OnePole {
         self.value
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_smoothing_off_it_jumps_straight_to_the_target() {
+        let mut smoother = OnePole::new(1.0);
+        smoother.set_time(0.0, 48_000.0);
+        assert_eq!(smoother.next(0.0), 0.0);
+        assert_eq!(smoother.next(0.7), 0.7);
+    }
+
+    #[test]
+    fn covers_63_percent_of_a_jump_in_one_time_constant() {
+        let mut smoother = OnePole::new(0.0);
+        // 1 ms at 48 kHz is 48 samples.
+        smoother.set_time(1.0, 48_000.0);
+        let mut value = 0.0;
+        for _ in 0..48 {
+            value = smoother.next(1.0);
+        }
+        assert!((value - 0.632).abs() < 0.01, "got {value}");
+    }
+
+    #[test]
+    fn approaches_the_target_without_overshooting() {
+        let mut smoother = OnePole::new(1.0);
+        smoother.set_time(0.5, 48_000.0);
+        let mut previous = 1.0;
+        for _ in 0..1000 {
+            let value = smoother.next(0.0);
+            assert!(value <= previous && value >= 0.0);
+            previous = value;
+        }
+        assert!(previous < 1e-6);
+    }
+
+    #[test]
+    fn reset_jumps_to_the_new_value() {
+        let mut smoother = OnePole::new(0.0);
+        smoother.set_time(5.0, 48_000.0);
+        smoother.reset(1.0);
+        assert!(smoother.next(1.0) == 1.0);
+    }
+}

@@ -96,3 +96,162 @@ impl BlockPosition {
         if phase >= 1.0 { 0.0 } else { phase }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SR: f32 = 48_000.0;
+
+    fn playing_at(pos_beats: f64, tempo: f64) -> HostTransport {
+        HostTransport {
+            playing: true,
+            tempo: Some(tempo),
+            pos_beats: Some(pos_beats),
+        }
+    }
+
+    fn stopped(tempo: Option<f64>) -> HostTransport {
+        HostTransport {
+            playing: false,
+            tempo,
+            pos_beats: Some(42.0),
+        }
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn phase_follows_the_song_position() {
+        let mut clock = HostClock::default();
+        for (pos, expected) in [(0.0, 0.0), (0.5, 0.5), (3.25, 0.25), (17.75, 0.75)] {
+            let block = clock.begin_block(playing_at(pos, 128.0), SR, 512);
+            assert_close(block.phase(0, 1.0, 0.0), expected);
+        }
+    }
+
+    #[test]
+    fn phase_moves_forward_sample_by_sample() {
+        let mut clock = HostClock::default();
+        // 120 BPM is 2 beats per second: 24 000 samples per beat at 48 kHz.
+        let block = clock.begin_block(playing_at(0.0, 120.0), SR, 48_000);
+        assert_close(block.phase(6_000, 1.0, 0.0), 0.25);
+        assert_close(block.phase(12_000, 1.0, 0.0), 0.5);
+        // Two beats into a four-beat cycle is half way.
+        assert_close(block.phase(48_000, 4.0, 0.0), 0.5);
+    }
+
+    #[test]
+    fn phase_wraps_at_the_cycle_boundary() {
+        let mut clock = HostClock::default();
+        // Start just before beat 1. The block crosses into the next cycle.
+        let block = clock.begin_block(playing_at(0.99, 120.0), SR, 512);
+        let before = block.phase(0, 1.0, 0.0);
+        let after = block.phase(480, 1.0, 0.0); // 480 samples = 0.02 beats
+
+        assert_close(before, 0.99);
+        assert_close(after, 0.01);
+    }
+
+    #[test]
+    fn phase_stays_below_one() {
+        let mut clock = HostClock::default();
+        let block = clock.begin_block(playing_at(-1e-17, 120.0), SR, 512);
+        for n in 0..512 {
+            let phase = block.phase(n, 1.0, 0.0);
+            assert!((0.0..1.0).contains(&phase), "phase {phase} at sample {n}");
+        }
+    }
+
+    #[test]
+    fn a_loop_jump_lands_on_the_right_phase() {
+        let mut clock = HostClock::default();
+        // Playing near the end of an 8-beat loop...
+        let before_jump = clock.begin_block(playing_at(7.75, 128.0), SR, 512);
+        assert_close(before_jump.phase(0, 1.0, 0.0), 0.75);
+        // ...then FL jumps back to the loop start. Nothing carries over.
+        let after_jump = clock.begin_block(playing_at(0.0, 128.0), SR, 512);
+        assert_close(after_jump.phase(0, 1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn positive_offset_moves_the_curve_later() {
+        let mut clock = HostClock::default();
+        // With a quarter-cycle offset, the cycle starts a quarter beat late.
+        let block = clock.begin_block(playing_at(0.25, 120.0), SR, 512);
+        assert_close(block.phase(0, 1.0, 0.25), 0.0);
+
+        let block = clock.begin_block(playing_at(0.1, 120.0), SR, 512);
+        assert_close(block.phase(0, 1.0, 0.25), 0.85);
+    }
+
+    #[test]
+    fn negative_offset_moves_the_curve_earlier() {
+        let mut clock = HostClock::default();
+        let block = clock.begin_block(playing_at(0.0, 120.0), SR, 512);
+        assert_close(block.phase(0, 1.0, -0.25), 0.25);
+    }
+
+    #[test]
+    fn a_negative_song_position_still_gives_a_valid_phase() {
+        let mut clock = HostClock::default();
+        let block = clock.begin_block(playing_at(-0.25, 120.0), SR, 512);
+        assert_close(block.phase(0, 1.0, 0.0), 0.75);
+    }
+
+    #[test]
+    fn stopped_host_free_runs_from_block_to_block() {
+        let mut clock = HostClock::default();
+        let first = clock.begin_block(stopped(Some(120.0)), SR, 6_000);
+        let second = clock.begin_block(stopped(Some(120.0)), SR, 6_000);
+
+        // The song position is ignored while stopped.
+        assert_close(first.phase(0, 1.0, 0.0), 0.0);
+        // 6 000 samples at 120 BPM and 48 kHz is a quarter beat.
+        assert_close(second.phase(0, 1.0, 0.0), 0.25);
+    }
+
+    #[test]
+    fn stopping_carries_on_from_the_same_spot() {
+        let mut clock = HostClock::default();
+        let playing = clock.begin_block(playing_at(10.5, 120.0), SR, 512);
+        let stopped = clock.begin_block(stopped(Some(120.0)), SR, 512);
+
+        assert_close(stopped.phase(0, 1.0, 0.0), playing.phase(512, 1.0, 0.0));
+    }
+
+    #[test]
+    fn free_run_wrap_keeps_the_phase_of_the_longest_cycle() {
+        let mut clock = HostClock::default();
+        // Play past the free-run wrap point, then stop. A 16-beat cycle must
+        // carry on from the same phase.
+        let playing = clock.begin_block(playing_at(63.9, 120.0), SR, 4_800);
+        let stopped = clock.begin_block(stopped(Some(120.0)), SR, 512);
+
+        assert_close(stopped.phase(0, 16.0, 0.0), playing.phase(4_800, 16.0, 0.0));
+    }
+
+    #[test]
+    fn missing_or_broken_tempo_falls_back_to_120_bpm() {
+        for tempo in [None, Some(0.0), Some(-10.0), Some(f64::NAN)] {
+            let mut clock = HostClock::default();
+            let block = clock.begin_block(stopped(tempo), SR, 512);
+            // 12 000 samples at 120 BPM and 48 kHz is half a beat.
+            assert_close(block.phase(12_000, 1.0, 0.0), 0.5);
+        }
+    }
+
+    #[test]
+    fn reset_starts_free_running_from_zero() {
+        let mut clock = HostClock::default();
+        clock.begin_block(stopped(Some(120.0)), SR, 6_000);
+        clock.reset();
+        let block = clock.begin_block(stopped(Some(120.0)), SR, 512);
+        assert_close(block.phase(0, 1.0, 0.0), 0.0);
+    }
+}

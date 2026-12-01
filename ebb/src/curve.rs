@@ -37,3 +37,50 @@ pub fn classic_pump(phase: f32) -> f32 {
         shape(phase / CLASSIC_PUMP_RETURN, CLASSIC_PUMP_TENSION)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TENSIONS: [f32; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+
+    #[test]
+    fn shape_keeps_the_endpoints_for_any_tension() {
+        for tension in TENSIONS {
+            assert_eq!(shape(0.0, tension), 0.0, "start, tension {tension}");
+            assert_eq!(shape(1.0, tension), 1.0, "end, tension {tension}");
+        }
+    }
+
+    #[test]
+    fn zero_tension_is_a_straight_line() {
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert!((shape(t, 0.0) - t).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn positive_tension_starts_slow_and_negative_starts_fast() {
+        assert!(shape(0.5, 0.5) < 0.5);
+        assert!(shape(0.5, -0.5) > 0.5);
+    }
+
+    #[test]
+    fn classic_pump_drops_to_silence_and_returns_by_sixty_percent() {
+        assert_eq!(classic_pump(0.0), 0.0);
+        assert_eq!(classic_pump(0.6), 1.0);
+        assert_eq!(classic_pump(0.99), 1.0);
+    }
+
+    #[test]
+    fn classic_pump_only_rises_and_stays_in_range() {
+        let mut previous = 0.0;
+        for i in 0..1000 {
+            let gain = classic_pump(i as f32 / 1000.0);
+            assert!((0.0..=1.0).contains(&gain), "gain {gain} out of range");
+            assert!(gain >= previous, "gain fell at step {i}");
+            previous = gain;
+        }
+    }
+}
