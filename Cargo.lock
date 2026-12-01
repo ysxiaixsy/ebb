@@ -523,6 +523,8 @@ dependencies = [
  "egui",
  "nice-plug",
  "nice-plug-egui",
+ "parking_lot",
+ "serde",
 ]
 
 [[package]]

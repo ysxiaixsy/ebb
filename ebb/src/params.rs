@@ -4,6 +4,11 @@
 //! Never rename them.
 
 use nice_plug::prelude::*;
+use parking_lot::RwLock;
+use std::sync::Arc;
+
+use crate::curve::Curve;
+use crate::presets::FACTORY_PRESETS;
 
 #[derive(Params)]
 pub struct EbbParams {
@@ -25,6 +30,19 @@ pub struct EbbParams {
     /// curve jumps. 0 turns it off.
     #[id = "smooth"]
     pub smooth: FloatParam,
+
+    /// Temporary: picks a factory preset until the editor has a preset menu.
+    /// Changing it replaces the curve with that preset.
+    #[id = "preset_temp"]
+    pub preset: IntParam,
+
+    /// The pump curve. Saved with the project but not automatable.
+    ///
+    /// The GUI changes it under a short write lock. The audio thread only ever
+    /// calls `try_read()`, which never waits: if the lock is busy, it keeps
+    /// playing the previous curve for one more block.
+    #[persist = "curve"]
+    pub curve: Arc<RwLock<Curve>>,
 }
 
 /// Cycle lengths as note values. 1/4 is one beat.
@@ -99,6 +117,30 @@ impl Default for EbbParams {
                 .with_unit(" ms")
                 .with_step_size(0.1)
                 .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            // Shows the preset's name instead of its number.
+            preset: IntParam::new(
+                "Preset (temporary)",
+                0,
+                IntRange::Linear {
+                    min: 0,
+                    max: FACTORY_PRESETS.len() as i32 - 1,
+                },
+            )
+            .with_value_to_string(Arc::new(|index| {
+                FACTORY_PRESETS
+                    .get(index as usize)
+                    .map_or_else(String::new, |preset| preset.name.to_string())
+            }))
+            .with_string_to_value(Arc::new(|text| {
+                FACTORY_PRESETS
+                    .iter()
+                    .position(|preset| preset.name.eq_ignore_ascii_case(text.trim()))
+                    .map(|index| index as i32)
+            })),
+
+            // A new instance starts with the first factory preset, Classic Pump.
+            curve: Arc::new(RwLock::new(FACTORY_PRESETS[0].curve())),
         }
     }
 }

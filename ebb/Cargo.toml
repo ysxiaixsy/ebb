@@ -24,3 +24,8 @@ nice-plug = { version = "0.4.2", features = [
 nice-plug-egui = "0.6.0"
 # nice-plug-egui turns off egui's built-in fonts, so we turn them back on here.
 egui = { version = "0.37.0", features = ["default_fonts"] }
+# The drawn curve is shared between the GUI and the audio thread behind a
+# lock whose `try_read()` never blocks.
+parking_lot = "0.12"
+# Saves the curve in the plugin state (and later in preset files).
+serde = { version = "1", features = ["derive"] }

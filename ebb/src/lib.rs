@@ -12,11 +12,14 @@ use std::sync::atomic::Ordering;
 mod clock;
 mod curve;
 mod params;
+mod presets;
 mod probe;
 mod smoother;
 
 use clock::{HostClock, HostTransport};
+use curve::CurveSnapshot;
 use params::EbbParams;
+use presets::FACTORY_PRESETS;
 use probe::{ProbeEditor, ProbeState};
 use smoother::OnePole;
 
@@ -26,13 +29,25 @@ const PROBE_WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(360.0, 240.0);
 /// How long the probe's peak meter takes to fall by 12 dB in silence.
 const PEAK_DECAY_MS: f32 = 300.0;
 
+/// Work the audio thread hands to a background thread, because it needs a
+/// lock or new memory, which the audio thread must never use.
+pub enum EbbTask {
+    /// Replace the curve with the factory preset at this index.
+    LoadFactoryPreset(usize),
+}
+
 pub struct Ebb {
     params: Arc<EbbParams>,
+    /// The temporary preset parameter's value in the last block, to notice
+    /// when it changes. `None` until the first block.
+    last_preset: Option<i32>,
 
     /// Sample rate from the host, set in `activate()`.
     sample_rate: f32,
     /// Position in the pump cycle.
     clock: HostClock,
+    /// The audio thread's own copy of the curve, with its lookup table.
+    curve: CurveSnapshot,
     /// Smooths the gain so the drop at the start of each cycle does not
     /// click.
     gain_smoother: OnePole,
@@ -52,8 +67,10 @@ impl Default for Ebb {
     fn default() -> Self {
         Self {
             params: Arc::new(EbbParams::default()),
+            last_preset: None,
             sample_rate: 44100.0,
             clock: HostClock::default(),
+            curve: CurveSnapshot::new(),
             gain_smoother: OnePole::new(1.0),
             editor_state: EguiEditorState::from_size(PROBE_WINDOW_SIZE, 1.0),
             repaint_notifier: RepaintNotifier::new(),
@@ -101,10 +118,23 @@ impl Plugin for Ebb {
 
     type Editor = EguiEditor<ProbeEditor>;
     type SysExMessage = ();
-    type BackgroundTask = ();
+    type BackgroundTask = EbbTask;
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    fn task_executor(&mut self) -> TaskExecutor<Self> {
+        let curve = self.params.curve.clone();
+        // Runs on a background thread, where waiting for the lock and
+        // allocating the new curve are fine.
+        Box::new(move |task| match task {
+            EbbTask::LoadFactoryPreset(index) => {
+                if let Some(preset) = FACTORY_PRESETS.get(index) {
+                    *curve.write() = preset.curve();
+                }
+            }
+        })
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
@@ -141,6 +171,23 @@ impl Plugin for Ebb {
         aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        // Pick up a changed curve (an edit, a preset, or FL restoring a
+        // project). `try_read` never waits: if the lock is busy, the old
+        // curve plays for one more block. The lock is released right away.
+        if let Some(curve) = self.params.curve.try_read() {
+            self.curve.update(&curve.points);
+        }
+
+        // When the temporary preset parameter changes, load that preset in
+        // the background. The first block only notes the value: after FL
+        // reopens a project, the curve must come from the saved state, not
+        // from the parameter loading its preset again.
+        let preset = self.params.preset.value();
+        if self.last_preset.is_some_and(|last| last != preset) {
+            context.execute_background(EbbTask::LoadFactoryPreset(preset as usize));
+        }
+        self.last_preset = Some(preset);
+
         let transport = context.transport();
         let host = HostTransport {
             playing: transport.playing,
@@ -159,7 +206,7 @@ impl Plugin for Ebb {
         for (n, channel_samples) in buffer.iter_samples().enumerate() {
             let phase = position.phase(n, cycle_beats, offset);
             // Mix blends between no duck (gain 1) and the full curve.
-            let target = 1.0 - mix * (1.0 - curve::classic_pump(phase));
+            let target = 1.0 - mix * (1.0 - self.curve.gain(phase));
             let gain = self.gain_smoother.next(target);
 
             for sample in channel_samples {
