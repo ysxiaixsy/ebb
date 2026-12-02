@@ -5,24 +5,34 @@
 //! corner of its bar, copied from the mockup.
 
 mod curve_view;
+mod history;
 mod theme;
 mod widgets;
 
-use egui::{Align2, FontId, Pos2, Rect, Stroke, Vec2, vec2};
+use egui::{Align2, FontId, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Stroke, Vec2, vec2};
 use nice_plug::context::gui::GuiContext;
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug_egui::{Frame, NiceEguiApp};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::curve::Curve;
 use crate::params::{EbbParams, PresetName, SyncMode};
 use crate::presets::{self, FACTORY_PRESETS, UserPreset};
 use curve_view::CurveEditor;
+use history::History;
 use widgets::PresetAction;
 
 /// The window's size at 100 % zoom.
 pub const WINDOW_SIZE: LogicalSize<f32> =
     LogicalSize::new(theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT);
+
+/// Undo: Ctrl+Z.
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+/// Redo: Ctrl+Y, or Ctrl+Shift+Z.
+const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const REDO_SHIFT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 
 /// The labels of the Sync switch, left to right.
 const SYNC_OPTIONS: [(SyncMode, &str); 3] = [
@@ -45,6 +55,11 @@ pub struct EbbEditor {
     snap: bool,
     /// The user presets on disk, read when the window opens and after saving.
     user_presets: Vec<UserPreset>,
+    /// Earlier and later versions of the curve, for undo and redo.
+    history: History<Curve>,
+    /// True from the first change of an edit until the mouse lets go, so a
+    /// whole drag is one undo step.
+    edit_in_progress: bool,
 }
 
 impl EbbEditor {
@@ -56,6 +71,46 @@ impl EbbEditor {
             curve_editor: CurveEditor::default(),
             snap: false,
             user_presets: Vec::new(),
+            history: History::new(),
+            edit_in_progress: false,
+        }
+    }
+
+    /// Replaces the curve with `curve` as an undoable step, as a preset load
+    /// does.
+    fn replace_curve(&mut self, curve: Curve) {
+        let before = self.params.curve.read().clone();
+        self.history.record(before);
+        self.params.curve.set(curve);
+        self.curve_editor.clear_selection();
+    }
+
+    /// Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z). Not while a text field has the
+    /// keyboard, where they belong to the text.
+    fn handle_undo_keys(&mut self, ui: &egui::Ui) {
+        if ui.ctx().text_edit_focused() {
+            return;
+        }
+        // Check Ctrl+Shift+Z before Ctrl+Z: egui's shortcut matching ignores
+        // an extra Shift.
+        let (undo, redo) = ui.input_mut(|input| {
+            let redo = input.consume_shortcut(&REDO_SHIFT) || input.consume_shortcut(&REDO);
+            let undo = !redo && input.consume_shortcut(&UNDO);
+            (undo, redo)
+        });
+        if !undo && !redo {
+            return;
+        }
+        let current = self.params.curve.read().clone();
+        let other = if undo {
+            self.history.undo(current)
+        } else {
+            self.history.redo(current)
+        };
+        if let Some(curve) = other {
+            self.params.curve.set(curve);
+            self.params.preset_name.write().modified = true;
+            self.curve_editor.clear_selection();
         }
     }
 
@@ -69,20 +124,19 @@ impl EbbEditor {
     /// Carries out what the user picked in the preset menu. Runs on the GUI
     /// thread, where file access and locks are fine.
     fn apply_preset_action(&mut self, action: PresetAction) {
-        let params = &self.params;
         match action {
             PresetAction::Factory(index) => {
                 if let Some(preset) = FACTORY_PRESETS.get(index) {
-                    params.curve.set(preset.curve());
-                    set_preset_name(params, preset.name);
+                    self.replace_curve(preset.curve());
+                    set_preset_name(&self.params, preset.name);
                 }
             }
             PresetAction::User(index) => {
-                if let Some(preset) = self.user_presets.get(index) {
-                    match presets::load_user_preset(&preset.path) {
+                if let Some(path) = self.user_presets.get(index).map(|p| p.path.clone()) {
+                    match presets::load_user_preset(&path) {
                         Ok((name, curve)) => {
-                            params.curve.set(curve);
-                            set_preset_name(params, &name);
+                            self.replace_curve(curve);
+                            set_preset_name(&self.params, &name);
                         }
                         // The file changed or vanished since the list was
                         // read: show the folder as it is now.
@@ -92,9 +146,9 @@ impl EbbEditor {
             }
             PresetAction::SaveAs(name) => {
                 if let Some(dir) = presets::user_presets_dir() {
-                    let curve = params.curve.read().clone();
+                    let curve = self.params.curve.read().clone();
                     if presets::save_user_preset(&dir, &name, &curve).is_ok() {
-                        set_preset_name(params, &name);
+                        set_preset_name(&self.params, &name);
                     }
                 }
                 self.refresh_user_presets();
@@ -180,16 +234,26 @@ impl NiceEguiApp for EbbEditor {
 
         // ---- Curve editor ----
         // Edit a copy, and hand it back to the shared curve only when it
-        // changed. The audio thread picks it up on its next block.
-        let mut curve = params.curve.read().clone();
+        // changed. The audio thread picks it up on its next block. The curve
+        // as it was before the first change of an edit goes into the undo
+        // history, so a whole drag is one undo step.
+        let before = params.curve.read().clone();
+        let mut curve = before.clone();
         let playhead = f32::from_bits(self.playhead.load(Ordering::Relaxed));
         let playhead = (0.0..1.0).contains(&playhead).then_some(playhead);
         if self
             .curve_editor
             .show(ui, editor, &mut curve, playhead, self.snap)
         {
+            if !self.edit_in_progress {
+                self.history.record(before);
+                self.edit_in_progress = true;
+            }
             params.curve.set(curve);
             params.preset_name.write().modified = true;
+        }
+        if !self.curve_editor.is_dragging() {
+            self.edit_in_progress = false;
         }
 
         // ---- Bottom bar: Mix, Length, Offset, settings ----
@@ -228,20 +292,31 @@ impl NiceEguiApp for EbbEditor {
             &setter,
         );
 
-        // The Thresh field joins here in Audio mode once the audio trigger
-        // exists.
+        // Audio mode only: how loud a hit must be.
+        if params.mode.value() == SyncMode::Audio {
+            widgets::caption(&painter, at(bottom_bar, 308.0, 15.5), "THRESH");
+            widgets::float_field(
+                ui,
+                place(bottom_bar, 308.0, 31.5, 70.0, theme::FIELD_HEIGHT),
+                &params.threshold,
+                &setter,
+            );
+        }
 
         widgets::settings(
             ui,
             place(bottom_bar, 596.0, 21.5, 30.0, 30.0),
             &mut self.snap,
             &params.smooth,
+            &params.holdoff,
+            &params.detect_src,
             &setter,
         );
 
         if let Some(action) = preset_action {
             self.apply_preset_action(action);
         }
+        self.handle_undo_keys(ui);
     }
 }
 

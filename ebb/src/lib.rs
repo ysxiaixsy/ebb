@@ -9,15 +9,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 mod clock;
 mod curve;
+mod detector;
 mod editor;
 mod params;
 mod presets;
 mod smoother;
 
-use clock::{HostClock, HostTransport};
+use clock::{HostClock, HostTransport, TriggerClock, TriggerState};
 use curve::{CurveSnapshot, MAX_POINTS, Point};
+use detector::Detector;
 use editor::EbbEditor;
-use params::EbbParams;
+use params::{DetectSource, EbbParams, SyncMode};
 use smoother::OnePole;
 
 pub struct Ebb {
@@ -25,8 +27,18 @@ pub struct Ebb {
 
     /// Sample rate from the host, set in `activate()`.
     sample_rate: f32,
-    /// Position in the pump cycle.
+    /// Position in the pump cycle in Host mode.
     clock: HostClock,
+    /// Position in the pump cycle in Audio and MIDI mode.
+    trigger_clock: TriggerClock,
+    /// Notices hits on the sidechain (or the track's own input) in Audio mode.
+    detector: Detector,
+    /// The Sync mode in the last block, to start the trigger modes fresh when
+    /// the mode changes.
+    last_mode: SyncMode,
+    /// The curve's gain on the last sample. While a positive offset delays a
+    /// triggered curve, the gain holds this value.
+    held_gain: f32,
     /// The audio thread's own copy of the curve, with its lookup table.
     curve: CurveSnapshot,
     /// Smooths the gain so the drop at the start of each cycle does not
@@ -48,6 +60,10 @@ impl Default for Ebb {
             params: Arc::new(EbbParams::default()),
             sample_rate: 44100.0,
             clock: HostClock::default(),
+            trigger_clock: TriggerClock::default(),
+            detector: Detector::new(),
+            last_mode: SyncMode::Host,
+            held_gain: 1.0,
             curve: CurveSnapshot::new(),
             gain_smoother: OnePole::new(1.0),
             editor_state: EguiEditorState::from_size(editor::WINDOW_SIZE, 1.0),
@@ -117,18 +133,22 @@ impl Plugin for Ebb {
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
+        self.detector.set_sample_rate(self.sample_rate);
         true
     }
 
     fn reset(&mut self) {
         self.clock.reset();
+        self.trigger_clock.reset();
+        self.detector.reset();
+        self.held_gain = 1.0;
         self.gain_smoother.reset(1.0);
     }
 
     fn process(
         &mut self,
         buffer: &mut Buffer,
-        _aux: &mut AuxiliaryBuffers,
+        aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         // Pick up a changed curve (an edit, a preset, or FL restoring a
@@ -147,9 +167,10 @@ impl Plugin for Ebb {
         }
 
         let transport = context.transport();
+        let tempo = transport.tempo;
         let host = HostTransport {
             playing: transport.playing,
-            tempo: transport.tempo,
+            tempo,
             pos_beats: transport.pos_beats(),
         };
         let position = self
@@ -161,22 +182,99 @@ impl Plugin for Ebb {
         self.gain_smoother
             .set_time(self.params.smooth.value(), self.sample_rate);
 
-        let mut phase = f32::NAN;
-        for (n, channel_samples) in buffer.iter_samples().enumerate() {
-            phase = position.phase(n, cycle_beats, offset);
-            // Mix blends between no duck (gain 1) and the full curve.
-            let target = 1.0 - mix * (1.0 - self.curve.gain(phase));
-            let gain = self.gain_smoother.next(target);
+        // The trigger modes start fresh whenever the Sync mode changes.
+        let mode = self.params.mode.value();
+        if mode != self.last_mode {
+            self.trigger_clock.reset();
+            self.detector.reset();
+            self.last_mode = mode;
+        }
+        let cycle_samples = clock::cycle_samples(cycle_beats, tempo, self.sample_rate);
+        let holdoff = (self.params.holdoff.value() * 0.001 * self.sample_rate).max(0.0) as u32;
+        let threshold = util::db_to_gain(self.params.threshold.value());
+        let detect_src = self.params.detect_src.value();
+        // The sidechain's channels, if the host connected one.
+        let sidechain = aux.inputs.first().map(|input| input.as_slice_immutable());
+        // MIDI notes arrive in time order; each one is handled on its own
+        // sample.
+        let mut next_event = if mode == SyncMode::Midi {
+            context.next_event()
+        } else {
+            None
+        };
 
-            for sample in channel_samples {
+        // The phase shown in the window for the last sample: NaN hides the
+        // playhead (trigger modes between hits).
+        let mut shown_phase = f32::NAN;
+        for (n, mut channel_samples) in buffer.iter_samples().enumerate() {
+            let curve_gain = if mode == SyncMode::Host {
+                let phase = position.phase(n, cycle_beats, offset);
+                shown_phase = phase;
+                self.curve.gain(phase)
+            } else {
+                let hit = match mode {
+                    SyncMode::Audio => {
+                        // Loudness of this sample: the larger of |L| and |R|.
+                        let level = match detect_src {
+                            DetectSource::Sidechain => sidechain.map_or(0.0, |channels| {
+                                channels
+                                    .iter()
+                                    .map(|channel| channel.get(n).map_or(0.0, |s| s.abs()))
+                                    .fold(0.0, f32::max)
+                            }),
+                            // The track's own input, before Ebb changes it.
+                            DetectSource::OwnInput => channel_samples
+                                .iter_mut()
+                                .map(|s| s.abs())
+                                .fold(0.0, f32::max),
+                        };
+                        self.detector.process(level, threshold)
+                    }
+                    _ => {
+                        let mut hit = false;
+                        while let Some(event) = next_event {
+                            if event.timing() as usize > n {
+                                break;
+                            }
+                            hit |= matches!(event, NoteEvent::NoteOn { .. });
+                            next_event = context.next_event();
+                        }
+                        hit
+                    }
+                };
+                if hit {
+                    self.trigger_clock.trigger(holdoff, offset, cycle_samples);
+                }
+                match self.trigger_clock.tick(cycle_samples) {
+                    TriggerState::Idle => {
+                        shown_phase = f32::NAN;
+                        self.curve.gain(1.0)
+                    }
+                    TriggerState::Waiting => {
+                        shown_phase = f32::NAN;
+                        self.held_gain
+                    }
+                    TriggerState::Playing(phase) => {
+                        shown_phase = phase;
+                        self.curve.gain(phase)
+                    }
+                }
+            };
+            self.held_gain = curve_gain;
+
+            // Mix blends between no duck (gain 1) and the full curve.
+            let target = 1.0 - mix * (1.0 - curve_gain);
+            let gain = self.gain_smoother.next(target);
+            for sample in channel_samples.iter_mut() {
                 *sample *= gain;
             }
         }
 
         // Show where the cycle is in the window. An empty block leaves the
         // last value in place.
-        if !phase.is_nan() {
-            self.playhead.store(phase.to_bits(), Ordering::Relaxed);
+        if buffer.samples() > 0 {
+            self.playhead
+                .store(shown_phase.to_bits(), Ordering::Relaxed);
         }
         if self.editor_state.is_open() {
             self.repaint_notifier.request_repaint();

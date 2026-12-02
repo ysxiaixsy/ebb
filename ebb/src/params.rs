@@ -39,6 +39,19 @@ pub struct EbbParams {
     #[id = "smooth"]
     pub smooth: FloatParam,
 
+    /// Audio mode: how loud a hit must be to restart the curve, in dB.
+    #[id = "threshold"]
+    pub threshold: FloatParam,
+
+    /// Audio and MIDI modes: the shortest time between two triggers, in
+    /// milliseconds. Stops one kick's tail, or a flam, from triggering twice.
+    #[id = "holdoff"]
+    pub holdoff: FloatParam,
+
+    /// Audio mode: listen to the sidechain input, or to the track's own input.
+    #[id = "detect_src"]
+    pub detect_src: EnumParam<DetectSource>,
+
     /// The pump curve. Saved with the project but not automatable.
     #[persist = "curve"]
     pub curve: SharedCurve,
@@ -69,6 +82,18 @@ pub enum SyncMode {
     #[id = "midi"]
     #[name = "MIDI"]
     Midi,
+}
+
+/// Where Audio mode listens for hits. Fixed `id`s, like [`Length`].
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectSource {
+    /// The aux input: route a kick into Ebb's sidechain.
+    #[id = "sidechain"]
+    Sidechain,
+    /// The track's own input, before Ebb changes it (for a drum bus).
+    #[id = "self"]
+    #[name = "Self"]
+    OwnInput,
 }
 
 /// Cycle lengths as note values. 1/4 is one beat.
@@ -145,6 +170,32 @@ impl Default for EbbParams {
                 .with_unit(" ms")
                 .with_step_size(0.1)
                 .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            threshold: FloatParam::new(
+                "Threshold",
+                -18.0,
+                FloatRange::Linear {
+                    min: -60.0,
+                    max: 0.0,
+                },
+            )
+            .with_unit(" dB")
+            .with_step_size(0.1)
+            .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            holdoff: FloatParam::new(
+                "Retrigger",
+                60.0,
+                FloatRange::Linear {
+                    min: 10.0,
+                    max: 500.0,
+                },
+            )
+            .with_unit(" ms")
+            .with_step_size(1.0)
+            .with_value_to_string(formatters::v2s_f32_rounded(0)),
+
+            detect_src: EnumParam::new("Detect", DetectSource::Sidechain),
 
             // A new instance starts with the first factory preset, Classic Pump.
             curve: SharedCurve::new(FACTORY_PRESETS[0].curve()),

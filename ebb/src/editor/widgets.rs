@@ -20,6 +20,7 @@ use nice_plug::context::gui::ParamSetter;
 use nice_plug::prelude::{Enum, EnumParam, FloatParam, Param};
 
 use super::theme;
+use crate::params::DetectSource;
 use crate::presets::{FactoryPreset, UserPreset};
 
 // ---- Sizes from the mockup that the theme does not hold ----
@@ -132,6 +133,17 @@ const SETTINGS_ROW_INSET: f32 = 6.0;
 const SETTINGS_FIELD_ROW_HEIGHT: f32 = theme::FIELD_HEIGHT + 8.0;
 /// The Smoothing field's width (like Offset's).
 const SETTINGS_FIELD_WIDTH: f32 = 70.0;
+/// The Detect switch's segments: "Sidechain" needs more room than "Self".
+const DETECT_SEGMENT_WIDTHS: [f32; 2] = [60.0, 38.0];
+/// The Detect switch's width: its segments, the gap between them, and the
+/// border and padding on each side.
+const DETECT_SWITCH_WIDTH: f32 =
+    DETECT_SEGMENT_WIDTHS[0] + SEGMENT_GAP + DETECT_SEGMENT_WIDTHS[1] + 2.0 * SWITCH_INSET;
+/// The Detect switch's values and labels, left to right.
+const DETECT_OPTIONS: [(DetectSource, &str); 2] = [
+    (DetectSource::Sidechain, "Sidechain"),
+    (DetectSource::OwnInput, "Self"),
+];
 /// The Snap switch: track size, corner radius, gap around the knob.
 const TOGGLE_SIZE: Vec2 = Vec2::new(28.0, 16.0);
 const TOGGLE_RADIUS: u8 = 8;
@@ -205,13 +217,18 @@ pub fn preset_menu(
 }
 
 /// The settings button and its small panel, which opens above it: a Snap
-/// on/off switch and the Smoothing parameter (a field like Offset).
+/// on/off switch and the Smoothing parameter (a field like Offset), then,
+/// under a "TRIGGERS" title, the Detect switch (where Audio mode listens:
+/// Sidechain or Self) and the Retrigger field (how soon a hit may restart
+/// the curve, in Audio and MIDI mode).
 /// Clicking the button again, or anywhere outside the panel, closes it.
 pub fn settings(
     ui: &mut Ui,
     rect: Rect,
     snap: &mut bool,
     smooth: &FloatParam,
+    holdoff: &FloatParam,
+    detect_src: &EnumParam<DetectSource>,
     setter: &ParamSetter,
 ) -> Response {
     let response = ui
@@ -275,24 +292,29 @@ pub fn settings(
         ui.add_space(MENU_ITEM_GAP);
 
         // Smoothing: a caption, and a field that drags like Offset.
-        let (row, _) =
-            ui.allocate_exact_size(vec2(width, SETTINGS_FIELD_ROW_HEIGHT), Sense::hover());
-        caption(
-            ui.painter(),
-            pos2(
-                row.left() + MENU_ITEM_PADDING,
-                row.center().y - CAPTION_LINE_HEIGHT / 2.0,
-            ),
-            "SMOOTHING",
-        );
-        let field = Rect::from_min_size(
-            pos2(
-                row.right() - SETTINGS_ROW_INSET - SETTINGS_FIELD_WIDTH,
-                row.center().y - theme::FIELD_HEIGHT / 2.0,
-            ),
-            vec2(SETTINGS_FIELD_WIDTH, theme::FIELD_HEIGHT),
-        );
+        let row = settings_row(ui, width, "SMOOTHING");
+        let field = settings_control_rect(row, SETTINGS_FIELD_WIDTH);
         float_field(ui, field, smooth, setter);
+
+        // Triggers: what starts the curve in Audio mode, and how soon a hit
+        // may restart it.
+        menu_separator(ui, width);
+        menu_caption(ui, width, "TRIGGERS", MENU_DIM_TEXT);
+
+        let row = settings_row(ui, width, "DETECT");
+        let switch = settings_control_rect(row, DETECT_SWITCH_WIDTH);
+        segmented_with_widths(
+            ui,
+            switch,
+            detect_src,
+            setter,
+            &DETECT_OPTIONS,
+            &DETECT_SEGMENT_WIDTHS,
+        );
+
+        let row = settings_row(ui, width, "RETRIGGER");
+        let field = settings_control_rect(row, SETTINGS_FIELD_WIDTH);
+        float_field(ui, field, holdoff, setter);
     });
 
     response
@@ -339,14 +361,27 @@ pub fn segmented<T: Enum + PartialEq + Copy + 'static>(
     setter: &ParamSetter,
     options: &[(T, &str)],
 ) -> Response {
+    let widths = segment_widths(options.len(), rect.width() - 2.0 * SWITCH_INSET);
+    segmented_with_widths(ui, rect, param, setter, options, &widths)
+}
+
+/// A segmented switch whose segments have the given `widths`, left to right
+/// (one per option). They should fill `rect` inside its border and padding.
+fn segmented_with_widths<T: Enum + PartialEq + Copy + 'static>(
+    ui: &mut Ui,
+    rect: Rect,
+    param: &EnumParam<T>,
+    setter: &ParamSetter,
+    options: &[(T, &str)],
+    widths: &[f32],
+) -> Response {
     let id = Id::unique(("ebb-segmented", param.name()));
     let response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
 
     let inner = rect.shrink(SWITCH_INSET);
-    let widths = segment_widths(options.len(), inner.width());
-    let index_at = |pos: Pos2| segment_at(pos.x - inner.left(), &widths, SEGMENT_GAP);
+    let index_at = |pos: Pos2| segment_at(pos.x - inner.left(), widths, SEGMENT_GAP);
 
     if response.clicked()
         && let Some(&(value, _)) = response
@@ -371,7 +406,7 @@ pub fn segmented<T: Enum + PartialEq + Copy + 'static>(
     let hovered = response.hover_pos().and_then(index_at);
     let current = param.value();
     let mut left = inner.left();
-    for (index, (&(value, label), &width)) in options.iter().zip(&widths).enumerate() {
+    for (index, (&(value, label), &width)) in options.iter().zip(widths).enumerate() {
         let segment = Rect::from_min_size(pos2(left, inner.top()), vec2(width, inner.height()));
         left += width + SEGMENT_GAP;
 
@@ -436,14 +471,24 @@ pub fn mix_knob(ui: &mut Ui, rect: Rect, param: &FloatParam, setter: &ParamSette
 /// A small caps caption above a field ("LENGTH", "OFFSET"). `pos` is the
 /// caption's top-left corner.
 pub fn caption(painter: &Painter, pos: Pos2, text: &str) {
-    let galley = painter.layout_job(spaced_text(
+    caption_in(painter, pos, text, theme::TEXT);
+}
+
+/// A caption in `color`. `pos` is its top-left corner.
+fn caption_in(painter: &Painter, pos: Pos2, text: &str, color: egui::Color32) {
+    let galley = painter.layout_job(caption_text(text, color));
+    let y = pos.y + (CAPTION_LINE_HEIGHT - galley.size().y) / 2.0;
+    painter.galley(pos2(pos.x, y), galley, color);
+}
+
+/// A caption's text: small caps size, spaced out.
+fn caption_text(text: &str, color: egui::Color32) -> LayoutJob {
+    spaced_text(
         text,
         FontId::proportional(theme::CAPTION_SIZE),
-        theme::TEXT,
+        color,
         CAPTION_LETTER_SPACING,
-    ));
-    let y = pos.y + (CAPTION_LINE_HEIGHT - galley.size().y) / 2.0;
-    painter.galley(pos2(pos.x, y), galley, theme::TEXT);
+    )
 }
 
 /// A field showing an enum parameter's value with a dropdown arrow. Clicking
@@ -615,14 +660,14 @@ fn preset_menu_contents(
                 response.clicked()
             };
 
-            menu_caption(ui, width, "FACTORY");
+            menu_caption(ui, width, "FACTORY", theme::TEXT);
             for (index, preset) in factory.iter().enumerate() {
                 if item(ui, index, preset.name) {
                     action = Some(PresetAction::Factory(index));
                 }
             }
             menu_separator(ui, width);
-            menu_caption(ui, width, "USER");
+            menu_caption(ui, width, "USER", theme::TEXT);
             if user.is_empty() {
                 let (row, _) =
                     ui.allocate_exact_size(vec2(width, MENU_ITEM_HEIGHT), Sense::hover());
@@ -797,17 +842,45 @@ fn menu_item(ui: &mut Ui, width: f32, label: &str, checked: bool) -> Response {
     response
 }
 
-/// A small caps section title in a menu ("FACTORY", "USER").
-fn menu_caption(ui: &mut Ui, width: f32, text: &str) {
+/// A small caps section title in a menu ("FACTORY", "USER") in `color`.
+fn menu_caption(ui: &mut Ui, width: f32, text: &str, color: egui::Color32) {
     let (row, _) = ui.allocate_exact_size(vec2(width, MENU_CAPTION_HEIGHT), Sense::hover());
-    caption(
+    caption_in(
         ui.painter(),
         pos2(
             row.left() + MENU_ITEM_PADDING,
             row.center().y - CAPTION_LINE_HEIGHT / 2.0,
         ),
         text,
+        color,
     );
+}
+
+/// A settings row with `label` as a caption at its left end. Returns the
+/// row, for the control at its right end.
+fn settings_row(ui: &mut Ui, width: f32, label: &str) -> Rect {
+    let (row, _) = ui.allocate_exact_size(vec2(width, SETTINGS_FIELD_ROW_HEIGHT), Sense::hover());
+    caption(
+        ui.painter(),
+        pos2(
+            row.left() + MENU_ITEM_PADDING,
+            row.center().y - CAPTION_LINE_HEIGHT / 2.0,
+        ),
+        label,
+    );
+    row
+}
+
+/// A field-high control `width` wide at the right end of a settings row,
+/// centred vertically.
+fn settings_control_rect(row: Rect, width: f32) -> Rect {
+    Rect::from_min_size(
+        pos2(
+            row.right() - SETTINGS_ROW_INSET - width,
+            row.center().y - theme::FIELD_HEIGHT / 2.0,
+        ),
+        vec2(width, theme::FIELD_HEIGHT),
+    )
 }
 
 /// A thin line between two parts of a menu.
@@ -1533,10 +1606,91 @@ mod tests {
         // The button's top-left corner is at (596, 21.5) in the bottom bar.
         let button_top = theme::WINDOW_HEIGHT - theme::BOTTOM_BAR_HEIGHT + 21.5;
         let button_right = 596.0 + 30.0;
-        let content = MENU_ITEM_HEIGHT + MENU_ITEM_GAP + SETTINGS_FIELD_ROW_HEIGHT;
-        let panel_height = content + 2.0 * (MENU_PADDING + 1.0);
-        assert!(button_top - MENU_GAP - panel_height >= 0.0);
-        assert!(button_right - SETTINGS_PANEL_WIDTH >= 0.0);
-        assert!(button_right <= theme::WINDOW_WIDTH);
+        let bottom = button_top - MENU_GAP;
+        let panel = Rect::from_min_max(
+            pos2(
+                button_right - SETTINGS_PANEL_WIDTH,
+                bottom - settings_panel_height(),
+            ),
+            pos2(button_right, bottom),
+        );
+        let window =
+            Rect::from_min_size(Pos2::ZERO, vec2(theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT));
+        assert!(window.contains_rect(panel));
+    }
+
+    /// The settings panel's height, border included, laid out as `settings`
+    /// does: Snap, Smoothing, a separator, the TRIGGERS title, then Detect
+    /// and Retrigger.
+    fn settings_panel_height() -> f32 {
+        let content = MENU_ITEM_HEIGHT
+            + MENU_ITEM_GAP
+            + SETTINGS_FIELD_ROW_HEIGHT
+            + MENU_SEPARATOR_HEIGHT
+            + MENU_CAPTION_HEIGHT
+            + 2.0 * SETTINGS_FIELD_ROW_HEIGHT;
+        content + 2.0 * (MENU_PADDING + 1.0)
+    }
+
+    #[test]
+    fn the_detect_switch_segments_fill_it() {
+        assert_eq!(DETECT_OPTIONS.len(), DETECT_SEGMENT_WIDTHS.len());
+        let total = DETECT_SEGMENT_WIDTHS.iter().sum::<f32>() + SEGMENT_GAP;
+        assert!(close(total, DETECT_SWITCH_WIDTH - 2.0 * SWITCH_INSET));
+        // The 2 px gap after Sidechain is split between the two segments.
+        assert_eq!(
+            segment_at(0.0, &DETECT_SEGMENT_WIDTHS, SEGMENT_GAP),
+            Some(0)
+        );
+        assert_eq!(
+            segment_at(60.5, &DETECT_SEGMENT_WIDTHS, SEGMENT_GAP),
+            Some(0)
+        );
+        assert_eq!(
+            segment_at(61.5, &DETECT_SEGMENT_WIDTHS, SEGMENT_GAP),
+            Some(1)
+        );
+        assert_eq!(
+            segment_at(99.0, &DETECT_SEGMENT_WIDTHS, SEGMENT_GAP),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn the_trigger_rows_fit_their_captions_and_values() {
+        // Measure the real text with egui's fonts, in one headless frame.
+        let ctx = egui::Context::default();
+        let mut measured = None;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let caption = |text: &str| painter.layout_job(caption_text(text, theme::TEXT)).size().x;
+            let text = |text: &str, size: f32| {
+                painter
+                    .layout_no_wrap(text.to_owned(), FontId::proportional(size), theme::TEXT)
+                    .size()
+                    .x
+            };
+            measured = Some((
+                caption("DETECT"),
+                caption("RETRIGGER"),
+                text("Sidechain", theme::SEGMENT_SIZE),
+                text("Self", theme::SEGMENT_SIZE),
+                text("500 ms", theme::VALUE_SIZE),
+            ));
+        });
+        output.drop_without_applying_deltas();
+        let (detect, retrigger, sidechain, own, longest_value) = measured.unwrap();
+
+        // Rows run from the panel's inside left edge; controls end 6 px
+        // before its inside right edge. Captions keep 4 px clear of them.
+        let row_width = SETTINGS_PANEL_WIDTH - 2.0 * (MENU_PADDING + 1.0);
+        let control_left = |width: f32| row_width - SETTINGS_ROW_INSET - width;
+        assert!(MENU_ITEM_PADDING + detect + 4.0 <= control_left(DETECT_SWITCH_WIDTH));
+        assert!(MENU_ITEM_PADDING + retrigger + 4.0 <= control_left(SETTINGS_FIELD_WIDTH));
+        // Each label keeps 4 px on both sides inside its segment.
+        assert!(sidechain + 8.0 <= DETECT_SEGMENT_WIDTHS[0]);
+        assert!(own + 8.0 <= DETECT_SEGMENT_WIDTHS[1]);
+        // The longest Retrigger value fits its field.
+        assert!(FIELD_TEXT_INSET + longest_value + 4.0 <= SETTINGS_FIELD_WIDTH);
     }
 }
