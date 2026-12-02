@@ -1691,16 +1691,77 @@ mod tests {
     }
 
     /// The settings panel's height, border included, laid out as `settings`
-    /// does: Snap, Smoothing, a separator, the TRIGGERS title, then Detect
-    /// and Retrigger.
+    /// does: Snap, Zoom, Smoothing, a separator, the TRIGGERS title, then
+    /// Detect and Retrigger.
     fn settings_panel_height() -> f32 {
         let content = MENU_ITEM_HEIGHT
             + MENU_ITEM_GAP
-            + SETTINGS_FIELD_ROW_HEIGHT
+            + 2.0 * SETTINGS_FIELD_ROW_HEIGHT
             + MENU_SEPARATOR_HEIGHT
             + MENU_CAPTION_HEIGHT
             + 2.0 * SETTINGS_FIELD_ROW_HEIGHT;
         content + 2.0 * (MENU_PADDING + 1.0)
+    }
+
+    #[test]
+    fn the_zoom_switch_has_one_segment_per_choice_filling_it() {
+        assert_eq!(ZOOM_OPTIONS.len(), ZOOM_SEGMENT_WIDTHS.len());
+        let percents: Vec<u32> = ZOOM_OPTIONS
+            .iter()
+            .map(|(zoom, _)| zoom.percent())
+            .collect();
+        assert_eq!(percents, [100, 150, 200]);
+        for (zoom, label) in ZOOM_OPTIONS {
+            assert_eq!(label, format!("{}%", zoom.percent()));
+        }
+        let total = ZOOM_SEGMENT_WIDTHS.iter().sum::<f32>() + 2.0 * SEGMENT_GAP;
+        assert!(close(total, ZOOM_SWITCH_WIDTH - 2.0 * SWITCH_INSET));
+        // A click picks the choice under it.
+        assert_eq!(segment_at(10.0, &ZOOM_SEGMENT_WIDTHS, SEGMENT_GAP), Some(0));
+        assert_eq!(segment_at(55.0, &ZOOM_SEGMENT_WIDTHS, SEGMENT_GAP), Some(1));
+        assert_eq!(
+            segment_at(100.0, &ZOOM_SEGMENT_WIDTHS, SEGMENT_GAP),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn the_zoom_row_fits_its_caption_and_labels() {
+        // Measure the real text with egui's fonts, in one headless frame.
+        let ctx = egui::Context::default();
+        let mut measured = None;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let caption = painter
+                .layout_job(caption_text("ZOOM", theme::TEXT))
+                .size()
+                .x;
+            let widest = ZOOM_OPTIONS
+                .iter()
+                .map(|(_, label)| {
+                    painter
+                        .layout_no_wrap(
+                            (*label).to_owned(),
+                            FontId::proportional(theme::SEGMENT_SIZE),
+                            theme::TEXT,
+                        )
+                        .size()
+                        .x
+                })
+                .fold(0.0, f32::max);
+            measured = Some((caption, widest));
+        });
+        output.drop_without_applying_deltas();
+        let (caption, widest) = measured.unwrap();
+
+        // Same rules as the trigger rows: the caption keeps 4 px clear of
+        // the switch, and each label 4 px clear of its segment's sides.
+        let row_width = SETTINGS_PANEL_WIDTH - 2.0 * (MENU_PADDING + 1.0);
+        let switch_left = row_width - SETTINGS_ROW_INSET - ZOOM_SWITCH_WIDTH;
+        assert!(MENU_ITEM_PADDING + caption + 4.0 <= switch_left);
+        for width in ZOOM_SEGMENT_WIDTHS {
+            assert!(widest + 8.0 <= width);
+        }
     }
 
     #[test]

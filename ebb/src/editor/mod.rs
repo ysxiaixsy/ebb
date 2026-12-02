@@ -436,3 +436,59 @@ fn at(area: Rect, x: f32, y: f32) -> Pos2 {
 fn place(area: Rect, x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect::from_min_size(at(area, x, y), Vec2::new(width, height))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_host_gets_the_zoomed_size_in_display_pixels() {
+        // The 100 % window on a 100 % display, then on a 125 % display.
+        let plain = NativeSize {
+            width: WINDOW_SIZE.width as u32,
+            height: WINDOW_SIZE.height as u32,
+        };
+        let scaled = NativeSize {
+            width: 800,
+            height: 500,
+        };
+        let pixels = |size: NativeSize<u32>| (size.width, size.height);
+
+        assert_eq!(
+            pixels(zoomed_native_size(plain, Zoom::Percent100)),
+            (640, 400)
+        );
+        assert_eq!(
+            pixels(zoomed_native_size(plain, Zoom::Percent150)),
+            (960, 600)
+        );
+        assert_eq!(
+            pixels(zoomed_native_size(plain, Zoom::Percent200)),
+            (1280, 800)
+        );
+        assert_eq!(
+            pixels(zoomed_native_size(scaled, Zoom::Percent150)),
+            (1200, 750)
+        );
+    }
+
+    #[test]
+    fn applying_a_zoom_takes_effect_on_the_next_frame_and_only_once() {
+        let ctx = egui::Context::default();
+        let frame = |zoom: Zoom| {
+            ctx.run_ui(egui::RawInput::default(), |ui| apply_zoom(ui.ctx(), zoom))
+                .drop_without_applying_deltas();
+        };
+
+        frame(Zoom::Percent150);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        frame(Zoom::Percent150);
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        frame(Zoom::Percent200);
+        frame(Zoom::Percent200);
+        assert_eq!(ctx.zoom_factor(), 2.0);
+        frame(Zoom::Percent100);
+        frame(Zoom::Percent100);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+    }
+}

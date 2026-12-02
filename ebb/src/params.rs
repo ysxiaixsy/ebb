@@ -397,6 +397,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_instance_opens_at_100_percent() {
+        assert_eq!(EbbParams::default().zoom(), Zoom::Percent100);
+    }
+
+    #[test]
+    fn each_zoom_maps_to_its_percent_and_factor() {
+        let expected = [
+            (Zoom::Percent100, 100, 1.0),
+            (Zoom::Percent150, 150, 1.5),
+            (Zoom::Percent200, 200, 2.0),
+        ];
+        for (zoom, percent, factor) in expected {
+            assert_eq!(zoom.percent(), percent, "{zoom:?}");
+            assert_eq!(zoom.factor(), factor, "{zoom:?}");
+            assert_eq!(Zoom::from_percent(percent), zoom);
+        }
+    }
+
+    #[test]
+    fn an_unknown_saved_zoom_opens_at_100_percent() {
+        for percent in [0, 99, 125, 175, 300, u32::MAX] {
+            assert_eq!(Zoom::from_percent(percent), Zoom::Percent100, "{percent}");
+        }
+    }
+
+    #[test]
+    fn saving_and_restoring_the_zoom_round_trips() {
+        let saved = EbbParams::default();
+        saved.set_zoom(Zoom::Percent150);
+        let restored = EbbParams::default();
+
+        // What `#[persist]` does when FL saves and then reopens a project.
+        let json = PersistentField::map(&saved.zoom, |percent| {
+            serde_json::to_string(percent).unwrap()
+        });
+        assert_eq!(json, "150");
+        PersistentField::set(&restored.zoom, serde_json::from_str::<u32>(&json).unwrap());
+
+        assert_eq!(restored.zoom(), Zoom::Percent150);
+    }
+
+    #[test]
     fn a_writer_waits_for_a_reader_and_then_gets_in() {
         let shared = SharedCurve::new(FACTORY_PRESETS[0].curve());
         let reader = shared.try_read().unwrap();
