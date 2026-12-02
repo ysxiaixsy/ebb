@@ -14,7 +14,7 @@ use nice_plug::context::gui::GuiContext;
 use nice_plug::editor::dpi::{LogicalSize, NativeSize};
 use nice_plug::editor::{HostMethods, SpawnedEditor};
 use nice_plug::prelude::{Editor, ParentWindowHandle, ResizeHint, TrackInfo};
-use nice_plug_egui::{EguiEditor, EguiEditorHandle, Frame, NiceEguiApp};
+use nice_plug_egui::{EguiEditor, EguiEditorHandle, EguiEditorState, Frame, NiceEguiApp};
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -45,11 +45,22 @@ pub const WINDOW_SIZE: LogicalSize<f32> =
 pub struct ZoomedEditor {
     inner: EguiEditor<EbbEditor>,
     params: Arc<EbbParams>,
+    /// The same state the inner editor uses: it holds the window's current
+    /// size, from which the display's scale is worked out.
+    state: Arc<EguiEditorState>,
 }
 
 impl ZoomedEditor {
-    pub fn new(inner: EguiEditor<EbbEditor>, params: Arc<EbbParams>) -> Self {
-        Self { inner, params }
+    pub fn new(
+        inner: EguiEditor<EbbEditor>,
+        params: Arc<EbbParams>,
+        state: Arc<EguiEditorState>,
+    ) -> Self {
+        Self {
+            inner,
+            params,
+            state,
+        }
     }
 }
 
@@ -74,8 +85,12 @@ impl Editor for ZoomedEditor {
     }
 
     fn size(&self) -> NativeSize<u32> {
-        // nice-plug-egui's size is the 100 % size in the display's pixels.
-        zoomed_native_size(self.inner.size(), self.params.zoom())
+        // nice-plug-egui reports the window's current size, which already
+        // includes the zoom once the window has been resized. So start from
+        // the fixed 640 x 400 every time, and take only the display's scale
+        // (for example 125 % Windows scaling) from the current window.
+        let scale = display_scale(self.inner.size(), self.state.logical_size());
+        zoomed_native_size(self.params.zoom(), scale)
     }
 
     fn resize_hint(&self) -> ResizeHint {
@@ -92,12 +107,23 @@ impl Editor for ZoomedEditor {
     }
 }
 
-/// A window size in the display's pixels at 100 %, scaled to `zoom`.
-fn zoomed_native_size(size: NativeSize<u32>, zoom: Zoom) -> NativeSize<u32> {
-    let scale = |pixels: u32| (pixels as f32 * zoom.factor()).round() as u32;
+/// The display's pixels per logical pixel, from the same window size measured
+/// both ways. 1.0 if the size is not known yet.
+fn display_scale(native: NativeSize<u32>, logical: LogicalSize<f32>) -> f32 {
+    if native.width > 0 && logical.width > 0.0 {
+        native.width as f32 / logical.width
+    } else {
+        1.0
+    }
+}
+
+/// The window's size in the display's pixels: 640 x 400 at `zoom`, on a
+/// display that scales by `display_scale`.
+fn zoomed_native_size(zoom: Zoom, display_scale: f32) -> NativeSize<u32> {
+    let scale = |logical: f32| (logical * zoom.factor() * display_scale).round() as u32;
     NativeSize {
-        width: scale(size.width),
-        height: scale(size.height),
+        width: scale(WINDOW_SIZE.width),
+        height: scale(WINDOW_SIZE.height),
     }
 }
 
@@ -441,33 +467,27 @@ fn place(area: Rect, x: f32, y: f32, width: f32, height: f32) -> Rect {
 mod tests {
     use super::*;
 
+    fn pixels(size: NativeSize<u32>) -> (u32, u32) {
+        (size.width, size.height)
+    }
+
     #[test]
     fn the_host_gets_the_zoomed_size_in_display_pixels() {
-        // The 100 % window on a 100 % display, then on a 125 % display.
-        let plain = NativeSize {
-            width: WINDOW_SIZE.width as u32,
-            height: WINDOW_SIZE.height as u32,
-        };
-        let scaled = NativeSize {
-            width: 800,
-            height: 500,
-        };
-        let pixels = |size: NativeSize<u32>| (size.width, size.height);
-
         assert_eq!(
-            pixels(zoomed_native_size(plain, Zoom::Percent100)),
+            pixels(zoomed_native_size(Zoom::Percent100, 1.0)),
             (640, 400)
         );
         assert_eq!(
-            pixels(zoomed_native_size(plain, Zoom::Percent150)),
+            pixels(zoomed_native_size(Zoom::Percent150, 1.0)),
             (960, 600)
         );
         assert_eq!(
-            pixels(zoomed_native_size(plain, Zoom::Percent200)),
+            pixels(zoomed_native_size(Zoom::Percent200, 1.0)),
             (1280, 800)
         );
+        // On a display scaled to 125 %.
         assert_eq!(
-            pixels(zoomed_native_size(scaled, Zoom::Percent150)),
+            pixels(zoomed_native_size(Zoom::Percent150, 1.25)),
             (1200, 750)
         );
     }

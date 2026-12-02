@@ -138,7 +138,11 @@ impl Plugin for Ebb {
                 self.sidechain_present.clone(),
             ),
         )?;
-        Some(ZoomedEditor::new(inner, self.params.clone()))
+        Some(ZoomedEditor::new(
+            inner,
+            self.params.clone(),
+            self.editor_state.clone(),
+        ))
     }
 
     fn activate(
