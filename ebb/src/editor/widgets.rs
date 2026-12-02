@@ -25,6 +25,15 @@ use crate::presets::{FactoryPreset, UserPreset};
 
 // ---- Sizes from the mockup that the theme does not hold ----
 
+/// The sidechain notice (mockup `.notice`): half its 25 px height, rounded
+/// down to a whole pixel; the dot's centre and radius; where the text starts;
+/// the text size.
+const NOTICE_RADIUS: u8 = 12;
+const NOTICE_DOT_LEFT: f32 = 13.0;
+const NOTICE_DOT_RADIUS: f32 = 3.0;
+const NOTICE_TEXT_LEFT: f32 = 23.0;
+const NOTICE_TEXT_SIZE: f32 = 11.0;
+
 /// Gap between the logo mark and the "ebb" wordmark (mockup `.brand` gap).
 const WORDMARK_GAP: f32 = 8.0;
 /// The wordmark's letter spacing (mockup `.wordmark`).
@@ -318,6 +327,27 @@ pub fn settings(
     });
 
     response
+}
+
+/// The "No sidechain signal" notice (mockup `.notice`): an amber pill with a
+/// dot and a short hint. Only painted; it does not take clicks.
+pub fn sidechain_notice(painter: &Painter, rect: Rect) {
+    painter.rect(
+        rect,
+        CornerRadius::same(NOTICE_RADIUS),
+        theme::NOTICE_FILL,
+        Stroke::new(1.0, theme::NOTICE_BORDER),
+        StrokeKind::Inside,
+    );
+    let dot = pos2(rect.left() + NOTICE_DOT_LEFT, rect.center().y);
+    painter.circle_filled(dot, NOTICE_DOT_RADIUS, theme::ACCENT);
+    painter.text(
+        pos2(rect.left() + NOTICE_TEXT_LEFT, rect.center().y),
+        Align2::LEFT_CENTER,
+        "No sidechain signal — route a kick to Ebb",
+        FontId::proportional(NOTICE_TEXT_SIZE),
+        theme::ACCENT,
+    );
 }
 
 /// The 24 px "Press" mark with the lowercase "ebb" wordmark to its right.

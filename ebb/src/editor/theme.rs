@@ -37,11 +37,8 @@ pub const GAIN_LINE: Color32 = Color32::from_rgba_unmultiplied_const(0x1E, 0x32,
 /// Line between the bars and the curve editor.
 pub const BAR_EDGE: Color32 = GRID;
 /// "No sidechain signal" notice background: `ACCENT` at 14 %.
-/// Unused until the notice exists (it comes with the audio trigger).
-#[allow(dead_code)]
 pub const NOTICE_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0xF6, 0xAD, 0x55, 36);
 /// Notice outline: `ACCENT` at 60 %.
-#[allow(dead_code)]
 pub const NOTICE_BORDER: Color32 = Color32::from_rgba_unmultiplied_const(0xF6, 0xAD, 0x55, 153);
 /// Right-click menu shadow: black at 40 %.
 pub const MENU_SHADOW: Color32 = Color32::from_black_alpha(102);

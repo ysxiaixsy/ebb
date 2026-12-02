@@ -5,7 +5,7 @@ use nice_plug_egui::{
     EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 mod clock;
 mod curve;
@@ -17,7 +17,7 @@ mod smoother;
 
 use clock::{HostClock, HostTransport, TriggerClock, TriggerState};
 use curve::{CurveSnapshot, MAX_POINTS, Point};
-use detector::Detector;
+use detector::{Detector, SignalPresence};
 use editor::EbbEditor;
 use params::{DetectSource, EbbParams, SyncMode};
 use smoother::OnePole;
@@ -33,6 +33,9 @@ pub struct Ebb {
     trigger_clock: TriggerClock,
     /// Notices hits on the sidechain (or the track's own input) in Audio mode.
     detector: Detector,
+    /// Whether anything arrives on the sidechain, in Audio mode with Detect
+    /// set to Sidechain.
+    sidechain_presence: SignalPresence,
     /// The Sync mode in the last block, to start the trigger modes fresh when
     /// the mode changes.
     last_mode: SyncMode,
@@ -52,6 +55,8 @@ pub struct Ebb {
     /// The position in the cycle at the end of the last block (0 to 1, as
     /// `f32` bits), for the window's playhead.
     playhead: Arc<AtomicU32>,
+    /// Shared with the window: false shows "No sidechain signal".
+    sidechain_present: Arc<AtomicBool>,
 }
 
 impl Default for Ebb {
@@ -62,6 +67,7 @@ impl Default for Ebb {
             clock: HostClock::default(),
             trigger_clock: TriggerClock::default(),
             detector: Detector::new(),
+            sidechain_presence: SignalPresence::new(),
             last_mode: SyncMode::Host,
             held_gain: 1.0,
             curve: CurveSnapshot::new(),
@@ -69,6 +75,7 @@ impl Default for Ebb {
             editor_state: EguiEditorState::from_size(editor::WINDOW_SIZE, 1.0),
             repaint_notifier: RepaintNotifier::new(),
             playhead: Arc::new(AtomicU32::new(f32::NAN.to_bits())),
+            sidechain_present: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -122,7 +129,11 @@ impl Plugin for Ebb {
             self.editor_state.clone(),
             self.repaint_notifier.clone(),
             EguiNiceSettings::new(),
-            EbbEditor::new(self.params.clone(), self.playhead.clone()),
+            EbbEditor::new(
+                self.params.clone(),
+                self.playhead.clone(),
+                self.sidechain_present.clone(),
+            ),
         )
     }
 
@@ -134,6 +145,7 @@ impl Plugin for Ebb {
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
         self.detector.set_sample_rate(self.sample_rate);
+        self.sidechain_presence.set_sample_rate(self.sample_rate);
         true
     }
 
@@ -141,6 +153,7 @@ impl Plugin for Ebb {
         self.clock.reset();
         self.trigger_clock.reset();
         self.detector.reset();
+        self.sidechain_presence.reset();
         self.held_gain = 1.0;
         self.gain_smoother.reset(1.0);
     }
@@ -216,12 +229,16 @@ impl Plugin for Ebb {
                     SyncMode::Audio => {
                         // Loudness of this sample: the larger of |L| and |R|.
                         let level = match detect_src {
-                            DetectSource::Sidechain => sidechain.map_or(0.0, |channels| {
-                                channels
-                                    .iter()
-                                    .map(|channel| channel.get(n).map_or(0.0, |s| s.abs()))
-                                    .fold(0.0, f32::max)
-                            }),
+                            DetectSource::Sidechain => {
+                                let level = sidechain.map_or(0.0, |channels| {
+                                    channels
+                                        .iter()
+                                        .map(|channel| channel.get(n).map_or(0.0, |s| s.abs()))
+                                        .fold(0.0, f32::max)
+                                });
+                                self.sidechain_presence.process(level);
+                                level
+                            }
                             // The track's own input, before Ebb changes it.
                             DetectSource::OwnInput => channel_samples
                                 .iter_mut()
@@ -276,6 +293,8 @@ impl Plugin for Ebb {
             self.playhead
                 .store(shown_phase.to_bits(), Ordering::Relaxed);
         }
+        self.sidechain_present
+            .store(self.sidechain_presence.is_present(), Ordering::Relaxed);
         if self.editor_state.is_open() {
             self.repaint_notifier.request_repaint();
         }

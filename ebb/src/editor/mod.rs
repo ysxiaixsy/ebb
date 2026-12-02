@@ -14,10 +14,10 @@ use nice_plug::context::gui::GuiContext;
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug_egui::{Frame, NiceEguiApp};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::curve::Curve;
-use crate::params::{EbbParams, PresetName, SyncMode};
+use crate::params::{DetectSource, EbbParams, PresetName, SyncMode};
 use crate::presets::{self, FACTORY_PRESETS, UserPreset};
 use curve_view::CurveEditor;
 use history::History;
@@ -46,6 +46,8 @@ pub struct EbbEditor {
     /// The audio thread's position in the cycle (0 to 1), as `f32` bits.
     /// Anything outside 0..1 (such as NaN) hides the playhead.
     playhead: Arc<AtomicU32>,
+    /// False while nothing arrives on the sidechain (from the audio thread).
+    sidechain_present: Arc<AtomicBool>,
     /// Set while the window is open.
     gui_context: Option<GuiContext>,
     /// The interactive curve editor's state (selection, drags, menu).
@@ -63,10 +65,15 @@ pub struct EbbEditor {
 }
 
 impl EbbEditor {
-    pub fn new(params: Arc<EbbParams>, playhead: Arc<AtomicU32>) -> Self {
+    pub fn new(
+        params: Arc<EbbParams>,
+        playhead: Arc<AtomicU32>,
+        sidechain_present: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             params,
             playhead,
+            sidechain_present,
             gui_context: None,
             curve_editor: CurveEditor::default(),
             snap: false,
@@ -254,6 +261,15 @@ impl NiceEguiApp for EbbEditor {
         }
         if !self.curve_editor.is_dragging() {
             self.edit_in_progress = false;
+        }
+
+        // Audio mode listening to the sidechain, but nothing arrives: say so,
+        // so the user checks the routing instead of wondering.
+        if params.mode.value() == SyncMode::Audio
+            && params.detect_src.value() == DetectSource::Sidechain
+            && !self.sidechain_present.load(Ordering::Relaxed)
+        {
+            widgets::sidechain_notice(&painter, place(editor, 370.0, 221.0, 252.0, 25.0));
         }
 
         // ---- Bottom bar: Mix, Length, Offset, settings ----

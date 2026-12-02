@@ -122,6 +122,81 @@ fn release_coef(sample_rate: f32) -> f32 {
     (-1.0 / (RELEASE_MS * 0.001 * sample_rate)).exp()
 }
 
+/// Below this level (-60 dBFS) a sample counts as silence.
+pub const SILENCE_LEVEL: f32 = 0.001;
+
+/// How long a signal must stay silent before it counts as missing.
+pub const SILENCE_SECONDS: f32 = 3.0;
+
+/// Tells whether a signal is arriving at all, for the "No sidechain signal"
+/// notice. It counts as missing until the first non-silent sample, and again
+/// after [`SILENCE_SECONDS`] of silence.
+#[derive(Clone, Copy, Debug)]
+pub struct SignalPresence {
+    /// Samples since the last non-silent one, capped at `limit`.
+    silent_samples: u64,
+    /// [`SILENCE_SECONDS`] in samples.
+    limit: u64,
+}
+
+impl SignalPresence {
+    /// Missing, at 44.1 kHz until `set_sample_rate`.
+    pub fn new() -> Self {
+        let limit = silence_limit(DEFAULT_SAMPLE_RATE);
+        Self {
+            silent_samples: limit,
+            limit,
+        }
+    }
+
+    /// Sets how many samples make up [`SILENCE_SECONDS`]. Ignores a rate that
+    /// is not a positive, finite number.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        if sample_rate.is_finite() && sample_rate > 0.0 {
+            // Keep the state: a missing signal stays missing, and a present
+            // one keeps its silence count (capped).
+            let was_missing = !self.is_present();
+            self.limit = silence_limit(sample_rate);
+            self.silent_samples = if was_missing {
+                self.limit
+            } else {
+                self.silent_samples.min(self.limit)
+            };
+        }
+    }
+
+    /// Back to missing.
+    pub fn reset(&mut self) {
+        self.silent_samples = self.limit;
+    }
+
+    /// Feeds one sample's level (linear, for stereo the larger of |L| and
+    /// |R|). Real-time safe.
+    pub fn process(&mut self, level: f32) {
+        if level.is_finite() && level > SILENCE_LEVEL {
+            self.silent_samples = 0;
+        } else if self.silent_samples < self.limit {
+            self.silent_samples += 1;
+        }
+    }
+
+    /// True while a signal is arriving.
+    pub fn is_present(&self) -> bool {
+        self.silent_samples < self.limit
+    }
+}
+
+impl Default for SignalPresence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// [`SILENCE_SECONDS`] at `sample_rate`, in samples (at least 1).
+fn silence_limit(sample_rate: f32) -> u64 {
+    ((SILENCE_SECONDS * sample_rate) as u64).max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
