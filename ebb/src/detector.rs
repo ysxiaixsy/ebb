@@ -401,4 +401,69 @@ mod tests {
         }
         assert_eq!(d.envelope(), 0.0);
     }
+
+    // ---- SignalPresence ----
+
+    /// One second of samples at the test rate.
+    fn seconds(secs: f32) -> usize {
+        (secs * SR) as usize
+    }
+
+    #[test]
+    fn presence_starts_missing_until_a_signal_arrives() {
+        let mut presence = SignalPresence::new();
+        presence.set_sample_rate(SR);
+        assert!(!presence.is_present());
+        presence.process(0.5);
+        assert!(presence.is_present());
+    }
+
+    #[test]
+    fn presence_survives_gaps_shorter_than_three_seconds() {
+        let mut presence = SignalPresence::new();
+        presence.set_sample_rate(SR);
+        presence.process(0.5);
+        for _ in 0..seconds(2.9) {
+            presence.process(0.0);
+        }
+        assert!(presence.is_present());
+    }
+
+    #[test]
+    fn presence_goes_missing_after_three_seconds_of_silence() {
+        let mut presence = SignalPresence::new();
+        presence.set_sample_rate(SR);
+        presence.process(0.5);
+        for _ in 0..seconds(3.0) {
+            presence.process(0.0);
+        }
+        assert!(!presence.is_present());
+        // A new hit brings it back at once.
+        presence.process(0.2);
+        assert!(presence.is_present());
+    }
+
+    #[test]
+    fn levels_at_or_below_minus_60_db_count_as_silence() {
+        let mut presence = SignalPresence::new();
+        presence.set_sample_rate(SR);
+        presence.process(SILENCE_LEVEL);
+        presence.process(0.0005);
+        assert!(!presence.is_present());
+        presence.process(0.0011);
+        assert!(presence.is_present());
+    }
+
+    #[test]
+    fn presence_ignores_broken_levels_and_rates() {
+        let mut presence = SignalPresence::new();
+        presence.set_sample_rate(f32::NAN);
+        presence.set_sample_rate(-1.0);
+        for level in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            presence.process(level);
+            assert!(!presence.is_present(), "level {level}");
+        }
+        presence.reset();
+        assert!(!presence.is_present());
+    }
 }
