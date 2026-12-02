@@ -1,0 +1,68 @@
+Ebb - installing on Windows
+===========================
+
+Ebb is a sidechain ducking plugin. It needs Windows and FL Studio 2024 or
+later. This zip holds two versions of the same plugin: Ebb.clap (CLAP) and
+the Ebb.vst3 folder (VST3). You can install one or both.
+
+
+1. Unzip
+--------
+
+Unzip this file anywhere, for example to your Downloads folder.
+
+
+2. Copy the plugin
+------------------
+
+For CLAP, copy the file Ebb.clap into:
+
+    C:\Program Files\Common Files\CLAP\
+
+For VST3, copy the whole Ebb.vst3 folder (not only what is inside it) into:
+
+    C:\Program Files\Common Files\VST3\
+
+If a folder does not exist yet, create it. Windows asks for administrator
+permission to copy into Program Files; that is normal.
+
+
+3. Find it in FL Studio
+-----------------------
+
+In FL Studio, open Options > Manage plugins and click "Find installed
+plugins". Ebb then shows up in the plugin list.
+
+
+4. Use it
+---------
+
+Open the Mixer, select a mixer track, click an empty effect slot and pick
+Ebb. It ducks in time with the song right away, with no routing needed.
+
+To start each pump from a kick (sidechain) or from MIDI notes instead, see:
+https://github.com/ysxiaixsy/ebb/blob/main/docs/fl-routing.md
+
+
+Your presets
+------------
+
+Presets you save in Ebb are JSON files in:
+
+    %APPDATA%\Ebb\presets
+
+Paste that path into the File Explorer address bar to open the folder. To
+share a preset, send the file; to use someone else's, put it in this folder.
+
+
+Uninstall
+---------
+
+Delete Ebb.clap and the Ebb.vst3 folder from the folders in step 2.
+
+
+License
+-------
+
+MIT OR Apache-2.0
+Source code: https://github.com/ysxiaixsy/ebb
