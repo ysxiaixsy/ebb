@@ -8,6 +8,7 @@ use nice_plug::prelude::*;
 use parking_lot::{RwLock, RwLockReadGuard};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::curve::Curve;
 use crate::presets::FACTORY_PRESETS;
@@ -61,6 +62,57 @@ pub struct EbbParams {
     /// audio thread, so a plain lock is fine.
     #[persist = "preset_name"]
     pub preset_name: Arc<RwLock<PresetName>>,
+
+    /// The window's zoom in percent (100, 150 or 200), set in the settings
+    /// panel. Saved with the project. Only the GUI and the host touch it,
+    /// never the audio thread. Read it with [`EbbParams::zoom`].
+    #[persist = "zoom"]
+    pub zoom: Arc<AtomicU32>,
+}
+
+impl EbbParams {
+    /// The window's zoom. A saved value that is not one of the three choices
+    /// opens at 100 %.
+    pub fn zoom(&self) -> Zoom {
+        Zoom::from_percent(self.zoom.load(Ordering::Relaxed))
+    }
+
+    pub fn set_zoom(&self, zoom: Zoom) {
+        self.zoom.store(zoom.percent(), Ordering::Relaxed);
+    }
+}
+
+/// How big the window is drawn: everything in it grows by the same factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    Percent100,
+    Percent150,
+    Percent200,
+}
+
+impl Zoom {
+    /// In percent, as saved with the project.
+    pub fn percent(self) -> u32 {
+        match self {
+            Zoom::Percent100 => 100,
+            Zoom::Percent150 => 150,
+            Zoom::Percent200 => 200,
+        }
+    }
+
+    /// The choice saved as `percent`, or 100 % for anything else.
+    pub fn from_percent(percent: u32) -> Self {
+        match percent {
+            150 => Zoom::Percent150,
+            200 => Zoom::Percent200,
+            _ => Zoom::Percent100,
+        }
+    }
+
+    /// The factor egui scales the window by (1.0 at 100 %).
+    pub fn factor(self) -> f32 {
+        self.percent() as f32 / 100.0
+    }
 }
 
 /// The preset name shown in the preset box.
@@ -203,6 +255,7 @@ impl Default for EbbParams {
                 name: FACTORY_PRESETS[0].name.to_string(),
                 modified: false,
             })),
+            zoom: Arc::new(AtomicU32::new(Zoom::Percent100.percent())),
         }
     }
 }
@@ -341,6 +394,48 @@ mod tests {
         PersistentField::set(&restored, serde_json::from_str::<Curve>(&json).unwrap());
 
         assert_eq!(*restored.read(), FACTORY_PRESETS[5].curve());
+    }
+
+    #[test]
+    fn a_new_instance_opens_at_100_percent() {
+        assert_eq!(EbbParams::default().zoom(), Zoom::Percent100);
+    }
+
+    #[test]
+    fn each_zoom_maps_to_its_percent_and_factor() {
+        let expected = [
+            (Zoom::Percent100, 100, 1.0),
+            (Zoom::Percent150, 150, 1.5),
+            (Zoom::Percent200, 200, 2.0),
+        ];
+        for (zoom, percent, factor) in expected {
+            assert_eq!(zoom.percent(), percent, "{zoom:?}");
+            assert_eq!(zoom.factor(), factor, "{zoom:?}");
+            assert_eq!(Zoom::from_percent(percent), zoom);
+        }
+    }
+
+    #[test]
+    fn an_unknown_saved_zoom_opens_at_100_percent() {
+        for percent in [0, 99, 125, 175, 300, u32::MAX] {
+            assert_eq!(Zoom::from_percent(percent), Zoom::Percent100, "{percent}");
+        }
+    }
+
+    #[test]
+    fn saving_and_restoring_the_zoom_round_trips() {
+        let saved = EbbParams::default();
+        saved.set_zoom(Zoom::Percent150);
+        let restored = EbbParams::default();
+
+        // What `#[persist]` does when FL saves and then reopens a project.
+        let json = PersistentField::map(&saved.zoom, |percent| {
+            serde_json::to_string(percent).unwrap()
+        });
+        assert_eq!(json, "150");
+        PersistentField::set(&restored.zoom, serde_json::from_str::<u32>(&json).unwrap());
+
+        assert_eq!(restored.zoom(), Zoom::Percent150);
     }
 
     #[test]
