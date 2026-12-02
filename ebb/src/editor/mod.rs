@@ -45,9 +45,12 @@ pub const WINDOW_SIZE: LogicalSize<f32> =
 pub struct ZoomedEditor {
     inner: EguiEditor<EbbEditor>,
     params: Arc<EbbParams>,
-    /// The same state the inner editor uses: it holds the window's current
-    /// size, from which the display's scale is worked out.
+    /// The same state the inner editor uses, for the display's scale before
+    /// the window has drawn its first frame.
     state: Arc<EguiEditorState>,
+    /// The display's own scale (for example 1.25 for 125 % Windows scaling),
+    /// as `f32` bits, written by the window every frame. 0 until then.
+    display_scale: Arc<AtomicU32>,
 }
 
 impl ZoomedEditor {
@@ -55,11 +58,13 @@ impl ZoomedEditor {
         inner: EguiEditor<EbbEditor>,
         params: Arc<EbbParams>,
         state: Arc<EguiEditorState>,
+        display_scale: Arc<AtomicU32>,
     ) -> Self {
         Self {
             inner,
             params,
             state,
+            display_scale,
         }
     }
 }
@@ -85,11 +90,22 @@ impl Editor for ZoomedEditor {
     }
 
     fn size(&self) -> NativeSize<u32> {
-        // nice-plug-egui reports the window's current size, which already
-        // includes the zoom once the window has been resized. So start from
-        // the fixed 640 x 400 every time, and take only the display's scale
-        // (for example 125 % Windows scaling) from the current window.
-        let scale = display_scale(self.inner.size(), self.state.logical_size());
+        // Start from the fixed 640 x 400 every time, times the zoom, times the
+        // display's own scale. That scale must not include the zoom: the
+        // window's stored scale does (baseview reports display x zoom, which
+        // is what made the window grow twice), egui's native pixels per point
+        // does not. The window records the latter every frame; before its
+        // first frame, take the zoom back out of the stored scale.
+        let known = f32::from_bits(self.display_scale.load(Ordering::Relaxed));
+        let scale = if known.is_finite() && known > 0.0 {
+            known
+        } else {
+            unzoomed_scale(
+                self.inner.size(),
+                self.state.logical_size(),
+                self.state.user_scale_factor(),
+            )
+        };
         zoomed_native_size(self.params.zoom(), scale)
     }
 
@@ -107,11 +123,12 @@ impl Editor for ZoomedEditor {
     }
 }
 
-/// The display's pixels per logical pixel, from the same window size measured
-/// both ways. 1.0 if the size is not known yet.
-fn display_scale(native: NativeSize<u32>, logical: LogicalSize<f32>) -> f32 {
-    if native.width > 0 && logical.width > 0.0 {
-        native.width as f32 / logical.width
+/// The display's own scale, from the window's stored size measured in native
+/// and logical pixels, with the zoom `zoom` it was stored at taken back out.
+/// 1.0 if the size is not known yet.
+fn unzoomed_scale(native: NativeSize<u32>, logical: LogicalSize<f32>, zoom: f32) -> f32 {
+    if native.width > 0 && logical.width > 0.0 && zoom > 0.0 {
+        native.width as f32 / logical.width / zoom
     } else {
         1.0
     }
@@ -157,6 +174,8 @@ pub struct EbbEditor {
     playhead: Arc<AtomicU32>,
     /// False while nothing arrives on the sidechain (from the audio thread).
     sidechain_present: Arc<AtomicBool>,
+    /// The display's own scale, shared with the [`ZoomedEditor`] (see there).
+    display_scale: Arc<AtomicU32>,
     /// Set while the window is open.
     gui_context: Option<GuiContext>,
     /// The interactive curve editor's state (selection, drags, menu).
@@ -178,11 +197,13 @@ impl EbbEditor {
         params: Arc<EbbParams>,
         playhead: Arc<AtomicU32>,
         sidechain_present: Arc<AtomicBool>,
+        display_scale: Arc<AtomicU32>,
     ) -> Self {
         Self {
             params,
             playhead,
             sidechain_present,
+            display_scale,
             gui_context: None,
             curve_editor: CurveEditor::default(),
             snap: false,
@@ -449,6 +470,12 @@ impl NiceEguiApp for EbbEditor {
             self.apply_preset_action(action);
         }
         self.handle_undo_keys(ui);
+
+        // egui's native pixels per point is the display's own scale, without
+        // the zoom. The window size reported to the host is built from it.
+        if let Some(scale) = ui.ctx().native_pixels_per_point() {
+            self.display_scale.store(scale.to_bits(), Ordering::Relaxed);
+        }
     }
 }
 
@@ -489,37 +516,6 @@ mod tests {
         assert_eq!(
             pixels(zoomed_native_size(Zoom::Percent150, 1.25)),
             (1200, 750)
-        );
-    }
-
-    #[test]
-    fn a_window_already_zoomed_is_not_zoomed_twice() {
-        // The bug seen in FL Studio: after switching to 150 %, the window's
-        // stored size is already 960 x 600. The host must still be told
-        // 960 x 600, not 1440 x 900.
-        let already_zoomed = NativeSize::new(960, 600);
-        let scale = display_scale(already_zoomed, LogicalSize::new(960.0, 600.0));
-        assert_eq!(
-            pixels(zoomed_native_size(Zoom::Percent150, scale)),
-            (960, 600)
-        );
-        // Same on a 125 % display: 1200 x 750 native for 960 x 600 logical.
-        let scale = display_scale(NativeSize::new(1200, 750), LogicalSize::new(960.0, 600.0));
-        assert_eq!(
-            pixels(zoomed_native_size(Zoom::Percent150, scale)),
-            (1200, 750)
-        );
-        assert_eq!(
-            pixels(zoomed_native_size(Zoom::Percent200, scale)),
-            (1600, 1000)
-        );
-    }
-
-    #[test]
-    fn an_unknown_window_size_counts_as_an_unscaled_display() {
-        assert_eq!(
-            display_scale(NativeSize::new(0, 0), LogicalSize::new(0.0, 0.0)),
-            1.0
         );
     }
 

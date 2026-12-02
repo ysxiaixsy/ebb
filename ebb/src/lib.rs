@@ -126,6 +126,9 @@ impl Plugin for Ebb {
     // it restores a project, so the editor reads the saved zoom later: when
     // the host asks for the window's size and when the window opens.
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        // The display's own scale: the window writes it, the wrapper reads it
+        // to tell the host the zoomed size.
+        let display_scale = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let inner = create_egui_editor(
             self.editor_state.clone(),
             self.repaint_notifier.clone(),
@@ -136,12 +139,14 @@ impl Plugin for Ebb {
                 self.params.clone(),
                 self.playhead.clone(),
                 self.sidechain_present.clone(),
+                display_scale.clone(),
             ),
         )?;
         Some(ZoomedEditor::new(
             inner,
             self.params.clone(),
             self.editor_state.clone(),
+            display_scale,
         ))
     }
 
