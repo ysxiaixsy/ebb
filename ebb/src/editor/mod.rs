@@ -493,6 +493,37 @@ mod tests {
     }
 
     #[test]
+    fn a_window_already_zoomed_is_not_zoomed_twice() {
+        // The bug seen in FL Studio: after switching to 150 %, the window's
+        // stored size is already 960 x 600. The host must still be told
+        // 960 x 600, not 1440 x 900.
+        let already_zoomed = NativeSize::new(960, 600);
+        let scale = display_scale(already_zoomed, LogicalSize::new(960.0, 600.0));
+        assert_eq!(
+            pixels(zoomed_native_size(Zoom::Percent150, scale)),
+            (960, 600)
+        );
+        // Same on a 125 % display: 1200 x 750 native for 960 x 600 logical.
+        let scale = display_scale(NativeSize::new(1200, 750), LogicalSize::new(960.0, 600.0));
+        assert_eq!(
+            pixels(zoomed_native_size(Zoom::Percent150, scale)),
+            (1200, 750)
+        );
+        assert_eq!(
+            pixels(zoomed_native_size(Zoom::Percent200, scale)),
+            (1600, 1000)
+        );
+    }
+
+    #[test]
+    fn an_unknown_window_size_counts_as_an_unscaled_display() {
+        assert_eq!(
+            display_scale(NativeSize::new(0, 0), LogicalSize::new(0.0, 0.0)),
+            1.0
+        );
+    }
+
+    #[test]
     fn applying_a_zoom_takes_effect_on_the_next_frame_and_only_once() {
         let ctx = egui::Context::default();
         let frame = |zoom: Zoom| {
