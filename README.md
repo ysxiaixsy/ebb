@@ -2,6 +2,8 @@
 
 **Draw your own pump.**
 
+![Ebb's window: a pump curve drawn with points, with the playhead moving through it](docs/design/ebb.gif)
+
 Ebb is a sidechain ducking plugin for FL Studio on Windows, available as CLAP and VST3. It turns your audio down and back up in a repeating shape, the classic "pumping" sound. Unlike tools with fixed preset curves, Ebb lets you draw the shape yourself, the same way you edit an FL Studio automation clip.
 
 The shape restarts in time with the song, on each kick from a sidechain input, or on each incoming MIDI note.
