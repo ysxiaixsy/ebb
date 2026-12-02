@@ -11,21 +11,104 @@ mod widgets;
 
 use egui::{Align2, FontId, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Stroke, Vec2, vec2};
 use nice_plug::context::gui::GuiContext;
-use nice_plug::editor::dpi::LogicalSize;
-use nice_plug_egui::{Frame, NiceEguiApp};
+use nice_plug::editor::dpi::{LogicalSize, NativeSize};
+use nice_plug::editor::{HostMethods, SpawnedEditor};
+use nice_plug::prelude::{Editor, ParentWindowHandle, ResizeHint, TrackInfo};
+use nice_plug_egui::{EguiEditor, EguiEditorHandle, Frame, NiceEguiApp};
+use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::curve::Curve;
-use crate::params::{DetectSource, EbbParams, PresetName, SyncMode};
+use crate::params::{DetectSource, EbbParams, PresetName, SyncMode, Zoom};
 use crate::presets::{self, FACTORY_PRESETS, UserPreset};
 use curve_view::CurveEditor;
 use history::History;
 use widgets::PresetAction;
 
-/// The window's size at 100 % zoom.
+/// The window's size at 100 % zoom. The layout below is always in these
+/// units: egui's zoom factor scales all of it.
 pub const WINDOW_SIZE: LogicalSize<f32> =
     LogicalSize::new(theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT);
+
+/// Ebb's editor as the host sees it: nice-plug-egui's editor, except that it
+/// tells the host the window's size with the zoom applied.
+///
+/// nice-plug-egui 0.6 creates the window at its size times its zoom, but
+/// reports the size without the zoom. The host would then make room for a
+/// 100 % window and cut off a 150 % or 200 % one.
+///
+/// The size reported is the zoom chosen in the settings panel. When it
+/// differs from the window's current zoom (a project was just loaded), the
+/// window grows or shrinks to it on its first frame and asks the host for
+/// the new size.
+pub struct ZoomedEditor {
+    inner: EguiEditor<EbbEditor>,
+    params: Arc<EbbParams>,
+}
+
+impl ZoomedEditor {
+    pub fn new(inner: EguiEditor<EbbEditor>, params: Arc<EbbParams>) -> Self {
+        Self { inner, params }
+    }
+}
+
+impl Editor for ZoomedEditor {
+    type Handle = EguiEditorHandle;
+
+    fn spawn(
+        &self,
+        parent: Option<ParentWindowHandle>,
+        wait_for_parent: bool,
+        fallback_scale_factor: Option<f64>,
+        gui_context: GuiContext,
+        host: Option<HostMethods>,
+    ) -> Result<SpawnedEditor<Self::Handle>, Box<dyn Error>> {
+        self.inner.spawn(
+            parent,
+            wait_for_parent,
+            fallback_scale_factor,
+            gui_context,
+            host,
+        )
+    }
+
+    fn size(&self) -> NativeSize<u32> {
+        // nice-plug-egui's size is the 100 % size in the display's pixels.
+        zoomed_native_size(self.inner.size(), self.params.zoom())
+    }
+
+    fn resize_hint(&self) -> ResizeHint {
+        self.inner.resize_hint()
+    }
+
+    fn track_info_updated(&self, info: TrackInfo) {
+        self.inner.track_info_updated(info);
+    }
+
+    unsafe fn assume_standalone_in_process(&self) {
+        // Safety: the caller upholds the same rules as for the inner editor.
+        unsafe { self.inner.assume_standalone_in_process() }
+    }
+}
+
+/// A window size in the display's pixels at 100 %, scaled to `zoom`.
+fn zoomed_native_size(size: NativeSize<u32>, zoom: Zoom) -> NativeSize<u32> {
+    let scale = |pixels: u32| (pixels as f32 * zoom.factor()).round() as u32;
+    NativeSize {
+        width: scale(size.width),
+        height: scale(size.height),
+    }
+}
+
+/// Makes egui draw at `zoom`. egui applies it on the next frame; the window
+/// (nice-plug-egui's egui-baseview) then resizes itself to match and asks the
+/// host for the new size.
+fn apply_zoom(ctx: &egui::Context, zoom: Zoom) {
+    if ctx.zoom_factor() != zoom.factor() {
+        ctx.set_zoom_factor(zoom.factor());
+    }
+}
 
 /// Undo: Ctrl+Z.
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -182,10 +265,12 @@ fn set_preset_name(params: &EbbParams, name: &str) {
 impl NiceEguiApp for EbbEditor {
     fn build(
         &mut self,
-        _egui_ctx: egui::Context,
+        egui_ctx: egui::Context,
         nice_gui_ctx: GuiContext,
         _frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        // Open at the zoom saved with the project.
+        apply_zoom(&egui_ctx, self.params.zoom());
         self.gui_context = Some(nice_gui_ctx);
         self.refresh_user_presets();
         Ok(())
@@ -319,15 +404,20 @@ impl NiceEguiApp for EbbEditor {
             );
         }
 
+        let mut zoom = params.zoom();
         widgets::settings(
             ui,
             place(bottom_bar, 596.0, 21.5, 30.0, 30.0),
             &mut self.snap,
-            &params.smooth,
-            &params.holdoff,
-            &params.detect_src,
+            &mut zoom,
+            params,
             &setter,
         );
+        if zoom != params.zoom() {
+            params.set_zoom(zoom);
+        }
+        // Every frame, so a zoom restored with a project applies too.
+        apply_zoom(ui.ctx(), zoom);
 
         if let Some(action) = preset_action {
             self.apply_preset_action(action);

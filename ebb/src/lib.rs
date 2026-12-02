@@ -1,9 +1,7 @@
 //! Ebb: a sidechain ducking plugin where you draw the pump curve.
 
 use nice_plug::prelude::*;
-use nice_plug_egui::{
-    EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor,
-};
+use nice_plug_egui::{EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -18,7 +16,7 @@ mod smoother;
 use clock::{HostClock, HostTransport, TriggerClock, TriggerState};
 use curve::{CurveSnapshot, MAX_POINTS, Point};
 use detector::{Detector, SignalPresence};
-use editor::EbbEditor;
+use editor::{EbbEditor, ZoomedEditor};
 use params::{DetectSource, EbbParams, SyncMode};
 use smoother::OnePole;
 
@@ -116,7 +114,7 @@ impl Plugin for Ebb {
     const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
-    type Editor = EguiEditor<EbbEditor>;
+    type Editor = ZoomedEditor;
     type SysExMessage = ();
     type BackgroundTask = ();
 
@@ -124,17 +122,23 @@ impl Plugin for Ebb {
         self.params.clone()
     }
 
+    // The host asks for this once, right after creating the plugin and before
+    // it restores a project, so the editor reads the saved zoom later: when
+    // the host asks for the window's size and when the window opens.
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
-        create_egui_editor(
+        let inner = create_egui_editor(
             self.editor_state.clone(),
             self.repaint_notifier.clone(),
+            // Not resizable by dragging: the zoom in the settings panel sets
+            // the size.
             EguiNiceSettings::new(),
             EbbEditor::new(
                 self.params.clone(),
                 self.playhead.clone(),
                 self.sidechain_present.clone(),
             ),
-        )
+        )?;
+        Some(ZoomedEditor::new(inner, self.params.clone()))
     }
 
     fn activate(

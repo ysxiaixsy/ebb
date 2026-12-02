@@ -20,7 +20,7 @@ use nice_plug::context::gui::ParamSetter;
 use nice_plug::prelude::{Enum, EnumParam, FloatParam, Param};
 
 use super::theme;
-use crate::params::DetectSource;
+use crate::params::{DetectSource, EbbParams, Zoom};
 use crate::presets::{FactoryPreset, UserPreset};
 
 // ---- Sizes from the mockup that the theme does not hold ----
@@ -153,6 +153,20 @@ const DETECT_OPTIONS: [(DetectSource, &str); 2] = [
     (DetectSource::Sidechain, "Sidechain"),
     (DetectSource::OwnInput, "Self"),
 ];
+/// The Zoom switch's segments, one per choice.
+const ZOOM_SEGMENT_WIDTHS: [f32; 3] = [36.0; 3];
+/// The Zoom switch's width, like the Detect switch's.
+const ZOOM_SWITCH_WIDTH: f32 = ZOOM_SEGMENT_WIDTHS[0]
+    + ZOOM_SEGMENT_WIDTHS[1]
+    + ZOOM_SEGMENT_WIDTHS[2]
+    + 2.0 * SEGMENT_GAP
+    + 2.0 * SWITCH_INSET;
+/// The Zoom switch's choices and labels, left to right.
+const ZOOM_OPTIONS: [(Zoom, &str); 3] = [
+    (Zoom::Percent100, "100%"),
+    (Zoom::Percent150, "150%"),
+    (Zoom::Percent200, "200%"),
+];
 /// The Snap switch: track size, corner radius, gap around the knob.
 const TOGGLE_SIZE: Vec2 = Vec2::new(28.0, 16.0);
 const TOGGLE_RADIUS: u8 = 8;
@@ -226,18 +240,18 @@ pub fn preset_menu(
 }
 
 /// The settings button and its small panel, which opens above it: a Snap
-/// on/off switch and the Smoothing parameter (a field like Offset), then,
-/// under a "TRIGGERS" title, the Detect switch (where Audio mode listens:
-/// Sidechain or Self) and the Retrigger field (how soon a hit may restart
-/// the curve, in Audio and MIDI mode).
+/// on/off switch, the window's Zoom (100% | 150% | 200%) and the Smoothing
+/// parameter (a field like Offset), then, under a "TRIGGERS" title, the
+/// Detect switch (where Audio mode listens: Sidechain or Self) and the
+/// Retrigger field (how soon a hit may restart the curve, in Audio and MIDI
+/// mode).
 /// Clicking the button again, or anywhere outside the panel, closes it.
 pub fn settings(
     ui: &mut Ui,
     rect: Rect,
     snap: &mut bool,
-    smooth: &FloatParam,
-    holdoff: &FloatParam,
-    detect_src: &EnumParam<DetectSource>,
+    zoom: &mut Zoom,
+    params: &EbbParams,
     setter: &ParamSetter,
 ) -> Response {
     let response = ui
@@ -300,10 +314,20 @@ pub fn settings(
 
         ui.add_space(MENU_ITEM_GAP);
 
+        // Zoom: how big the whole window is drawn.
+        let row = settings_row(ui, width, "ZOOM");
+        let switch = settings_control_rect(row, ZOOM_SWITCH_WIDTH);
+        let id = Id::unique("ebb-zoom");
+        let (_, picked) =
+            segmented_switch(ui, switch, id, *zoom, &ZOOM_OPTIONS, &ZOOM_SEGMENT_WIDTHS);
+        if let Some(picked) = picked {
+            *zoom = picked;
+        }
+
         // Smoothing: a caption, and a field that drags like Offset.
         let row = settings_row(ui, width, "SMOOTHING");
         let field = settings_control_rect(row, SETTINGS_FIELD_WIDTH);
-        float_field(ui, field, smooth, setter);
+        float_field(ui, field, &params.smooth, setter);
 
         // Triggers: what starts the curve in Audio mode, and how soon a hit
         // may restart it.
@@ -315,7 +339,7 @@ pub fn settings(
         segmented_with_widths(
             ui,
             switch,
-            detect_src,
+            &params.detect_src,
             setter,
             &DETECT_OPTIONS,
             &DETECT_SEGMENT_WIDTHS,
@@ -323,7 +347,7 @@ pub fn settings(
 
         let row = settings_row(ui, width, "RETRIGGER");
         let field = settings_control_rect(row, SETTINGS_FIELD_WIDTH);
-        float_field(ui, field, holdoff, setter);
+        float_field(ui, field, &params.holdoff, setter);
     });
 
     response
@@ -406,6 +430,26 @@ fn segmented_with_widths<T: Enum + PartialEq + Copy + 'static>(
     widths: &[f32],
 ) -> Response {
     let id = Id::unique(("ebb-segmented", param.name()));
+    let (response, picked) = segmented_switch(ui, rect, id, param.value(), options, widths);
+    if let Some(value) = picked {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, value);
+        setter.end_set_parameter(param);
+    }
+    response
+}
+
+/// A segmented switch for a value that is not a host parameter. `current` is
+/// highlighted. Returns the value the user clicked, when it differs from
+/// `current`; the switch already shows it.
+fn segmented_switch<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    current: T,
+    options: &[(T, &str)],
+    widths: &[f32],
+) -> (Response, Option<T>) {
     let response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -413,17 +457,15 @@ fn segmented_with_widths<T: Enum + PartialEq + Copy + 'static>(
     let inner = rect.shrink(SWITCH_INSET);
     let index_at = |pos: Pos2| segment_at(pos.x - inner.left(), widths, SEGMENT_GAP);
 
-    if response.clicked()
-        && let Some(&(value, _)) = response
-            .interact_pointer_pos()
-            .and_then(index_at)
-            .and_then(|index| options.get(index))
-        && value != param.value()
-    {
-        setter.begin_set_parameter(param);
-        setter.set_parameter(param, value);
-        setter.end_set_parameter(param);
-    }
+    let picked = response
+        .clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .and_then(index_at)
+        .and_then(|index| options.get(index))
+        .map(|&(value, _)| value)
+        .filter(|&value| value != current);
+    let current = picked.unwrap_or(current);
 
     let painter = ui.painter();
     painter.rect(
@@ -434,7 +476,6 @@ fn segmented_with_widths<T: Enum + PartialEq + Copy + 'static>(
         StrokeKind::Inside,
     );
     let hovered = response.hover_pos().and_then(index_at);
-    let current = param.value();
     let mut left = inner.left();
     for (index, (&(value, label), &width)) in options.iter().zip(widths).enumerate() {
         let segment = Rect::from_min_size(pos2(left, inner.top()), vec2(width, inner.height()));
@@ -458,7 +499,7 @@ fn segmented_with_widths<T: Enum + PartialEq + Copy + 'static>(
         );
     }
 
-    response
+    (response, picked)
 }
 
 /// The Mix knob: a 56 px arc showing the value as a percentage in the middle.
