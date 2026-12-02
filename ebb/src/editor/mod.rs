@@ -520,6 +520,60 @@ mod tests {
     }
 
     #[test]
+    fn a_window_already_zoomed_is_not_zoomed_twice() {
+        // The numbers FL Studio showed: at 150 % the stored window is 960 x 600
+        // native, 640 x 400 logical, with baseview's scale 1.5 (display 1.0 x
+        // zoom 1.5). The host must be told 960 x 600, not 1440 x 900.
+        let scale = unzoomed_scale(
+            NativeSize::new(960, 600),
+            LogicalSize::new(640.0, 400.0),
+            1.5,
+        );
+        assert_eq!(scale, 1.0);
+        assert_eq!(
+            pixels(zoomed_native_size(Zoom::Percent150, scale)),
+            (960, 600)
+        );
+        // At 200 %: 1280 x 800, not 2560 x 1600.
+        let scale = unzoomed_scale(
+            NativeSize::new(1280, 800),
+            LogicalSize::new(640.0, 400.0),
+            2.0,
+        );
+        assert_eq!(
+            pixels(zoomed_native_size(Zoom::Percent200, scale)),
+            (1280, 800)
+        );
+        // On a 125 % display at 150 %: 1200 x 750 native for 640 x 400 logical.
+        let scale = unzoomed_scale(
+            NativeSize::new(1200, 750),
+            LogicalSize::new(640.0, 400.0),
+            1.5,
+        );
+        assert!((scale - 1.25).abs() < 1e-6);
+        assert_eq!(
+            pixels(zoomed_native_size(Zoom::Percent150, scale)),
+            (1200, 750)
+        );
+    }
+
+    #[test]
+    fn an_unknown_window_size_counts_as_an_unscaled_display() {
+        assert_eq!(
+            unzoomed_scale(NativeSize::new(0, 0), LogicalSize::new(0.0, 0.0), 1.0),
+            1.0
+        );
+        assert_eq!(
+            unzoomed_scale(
+                NativeSize::new(640, 400),
+                LogicalSize::new(640.0, 400.0),
+                0.0
+            ),
+            1.0
+        );
+    }
+
+    #[test]
     fn applying_a_zoom_takes_effect_on_the_next_frame_and_only_once() {
         let ctx = egui::Context::default();
         let frame = |zoom: Zoom| {
