@@ -128,7 +128,7 @@ jobs:
           $errLog = Join-Path $env:GITHUB_WORKSPACE 'pluginval-stderr.log'
           $vst3 = Join-Path $env:GITHUB_WORKSPACE 'target\bundled\Ebb.vst3'
           $p = Start-Process -FilePath "$env:GITHUB_WORKSPACE\tools\pluginval.exe" `
-            -ArgumentList '--strictness-level', '5', '--skip-gui-tests', '--validate', "`"$vst3`"" `
+            -ArgumentList '--strictness-level', '10', '--skip-gui-tests', '--validate', "`"$vst3`"" `
             -Wait -PassThru -NoNewWindow `
             -RedirectStandardOutput $log -RedirectStandardError $errLog
           Get-Content -Path $log
